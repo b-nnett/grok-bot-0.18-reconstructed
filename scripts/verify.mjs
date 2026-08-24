@@ -12,6 +12,8 @@ import {
   sourceAppDir,
 } from "./lib/config.mjs";
 import { resolveMacTarget } from "./lib/mac-targets.mjs";
+import { machOCpuTypeName, parseMachO } from "./lib/macos-shell-invariant.mjs";
+import { patchOriginalSettingsPanel, patchOriginalSettingsRegistry } from "./lib/router-renderer-patch.mjs";
 import { prepareReconstructedElectronMainArtifactFallback } from "./lib/build-asar.mjs";
 import { resolvePackagedAppArtifacts } from "./lib/packaged-app.mjs";
 import { capture, run } from "./lib/process.mjs";
@@ -28,6 +30,23 @@ function readAppArgument(argv) {
 
 const verifiedApp = readAppArgument(process.argv.slice(2));
 const { asarPath: builtAsar, unpackedPath: builtAsarUnpacked } = resolvePackagedAppArtifacts(verifiedApp);
+const macTarget = resolveMacTarget();
+
+// Verify the architecture of the package itself, for every renderer composition
+// mode. Without this, `npm run verify` never inspects a single machine
+// instruction and would accept a bundle built for the other architecture.
+{
+  const shellBytes = await readFile(path.join(verifiedApp, "Contents", "MacOS", "Grok Bot"));
+  try {
+    parseMachO(shellBytes, { expectedCpuType: macTarget.machOCpuType });
+  } catch (error) {
+    throw new Error(`Packaged application shell is not a ${machOCpuTypeName(macTarget.machOCpuType)} build: ${error.message}`);
+  }
+  const manifest = JSON.parse(await readFile(path.join(builtAsarUnpacked, "dist", "deps", "runtime-deps-manifest.json"), "utf8"));
+  if (manifest.platform !== macTarget.platform || manifest.arch !== macTarget.arch) {
+    throw new Error(`Packaged runtime-deps manifest declares ${manifest.platform}/${manifest.arch}, expected ${macTarget.platform}/${macTarget.arch}`);
+  }
+}
 
 async function requirePath(target) {
   await access(target);
@@ -174,7 +193,7 @@ if (rendererComposition?.mode === "clean-source") {
   }
 } else if (rendererComposition?.mode === "checksum-pinned-artifact-runtime") {
   const acceptance = compositionAudit.rendererComposition?.artifactRuntimeAcceptance;
-  if (rendererProvenance.schemaVersion !== 1 || rendererProvenance.mode !== rendererComposition.mode || rendererProvenance.upstreamAppAsarSha256 !== resolveMacTarget().asarSha256) throw new Error("Packaged artifact renderer provenance has the wrong identity.");
+  if (rendererProvenance.schemaVersion !== 1 || rendererProvenance.mode !== rendererComposition.mode || rendererProvenance.upstreamAppAsarSha256 !== macTarget.asarSha256) throw new Error("Packaged artifact renderer provenance has the wrong identity.");
   if (acceptance?.verdict !== "verified" || acceptance.provenance !== rendererProvenancePath || acceptance.fileCount !== rendererProvenance.fileCount || acceptance.inventorySha256 !== rendererProvenance.inventorySha256) throw new Error("Packaged artifact renderer acceptance does not match its provenance.");
   if (!Array.isArray(rendererProvenance.files) || rendererProvenance.files.length !== rendererProvenance.fileCount) throw new Error("Packaged artifact renderer provenance has an invalid file inventory.");
   // The default package applies a narrow settings transform to at most two
@@ -183,20 +202,27 @@ if (rendererComposition?.mode === "clean-source") {
   // without relaxing anything else: every renderer byte must still equal a
   // recorded hash, and each chunk's recorded original must still equal the
   // pinned upstream provenance entry.
+  const ROUTER_TRANSFORMS = { registry: patchOriginalSettingsRegistry, panel: patchOriginalSettingsPanel };
   const routerChunks = new Map();
   if (rendererListing.includes("dist/renderer-router-extension.json")) {
     const extension = JSON.parse(extractFile(builtAsar, "dist/renderer-router-extension.json").toString("utf8"));
     if (extension?.schemaVersion !== 1 || extension.mode !== "original-renderer-settings-extension" || !Array.isArray(extension.chunks) || extension.chunks.length < 1 || extension.chunks.length > 2) {
       throw new Error("Packaged renderer router extension contract is invalid.");
     }
+    const allowedKeys = ["schemaVersion", "mode", "chunks", "features", "transformations"];
+    if (Object.keys(extension).sort().join("\0") !== allowedKeys.sort().join("\0")) {
+      throw new Error("Packaged renderer router extension has unknown fields.");
+    }
+    const seenRoles = new Set();
     for (const chunk of extension.chunks) {
       const relative = typeof chunk?.path === "string" && chunk.path.startsWith("dist/renderer/") ? chunk.path.slice("dist/renderer/".length) : null;
-      if (relative == null || routerChunks.has(relative) || !["registry", "panel"].includes(chunk.role)
+      if (relative == null || routerChunks.has(relative) || !["registry", "panel"].includes(chunk.role) || seenRoles.has(chunk.role)
         || !Number.isInteger(chunk.original?.bytes) || !/^[0-9a-f]{64}$/.test(chunk.original?.sha256)
         || !Number.isInteger(chunk.patched?.bytes) || !/^[0-9a-f]{64}$/.test(chunk.patched?.sha256)
         || chunk.original.sha256 === chunk.patched.sha256) {
         throw new Error("Packaged renderer router extension chunk provenance is invalid.");
       }
+      seenRoles.add(chunk.role);
       routerChunks.set(relative, chunk);
     }
   }
@@ -207,10 +233,19 @@ if (rendererComposition?.mode === "clean-source") {
     const bytes = extractFile(builtAsar, `dist/renderer/${file.path}`);
     const chunk = routerChunks.get(file.path);
     if (chunk != null) {
-      // A transformed chunk must have been derived from exactly this pinned file
-      // and must equal the recorded patched identity.
+      // A transformed chunk must have been derived from exactly this pinned file.
       if (chunk.original.bytes !== file.bytes || chunk.original.sha256 !== file.sha256) throw new Error(`Packaged renderer router extension does not extend the pinned chunk: ${file.path}`);
-      if (bytes.byteLength !== chunk.patched.bytes || sha256(bytes) !== chunk.patched.sha256) throw new Error(`Packaged artifact renderer differs from its recorded patched identity: ${file.path}`);
+      // The declared patched hash is written by the artifact about itself, so it
+      // is not an acceptance criterion. Recompute the reviewed transform from the
+      // pinned upstream bytes and require the packaged chunk to equal it exactly.
+      const originalBytes = await readFile(path.join(sourceAppDir, "dist/renderer", file.path));
+      if (sha256(originalBytes) !== file.sha256) throw new Error(`Pinned upstream renderer source drifted for ${file.path}`);
+      const expectedPatched = Buffer.from(ROUTER_TRANSFORMS[chunk.role](originalBytes.toString("utf8")), "utf8");
+      if (!bytes.equals(expectedPatched)) throw new Error(`Packaged renderer chunk is not the reviewed ${chunk.role} transform of its pinned source: ${file.path}`);
+      const expectedSha = sha256(expectedPatched);
+      if (chunk.patched.sha256 !== expectedSha || chunk.patched.bytes !== expectedPatched.byteLength) {
+        throw new Error(`Packaged renderer router extension misreports its patched identity: ${file.path}`);
+      }
       continue;
     }
     if (bytes.byteLength !== file.bytes || sha256(bytes) !== file.sha256) throw new Error(`Packaged artifact renderer differs from its checksum inventory: ${file.path}`);
