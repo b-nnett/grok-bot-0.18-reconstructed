@@ -195,27 +195,59 @@ Reproduce everything in this section with:
 npm run arch:compare
 ```
 
+This needs both artifacts present. The arm64 DMG is preserved in the repository via
+Git LFS, but the x64 DMG is deliberately not redistributed (`preserved: false` in
+`research-archives/original/0.18.0/artifacts.json`), and `assertNativeBuildHost`
+refuses to bootstrap an x64 runtime on an arm64 host. On Apple silicon, download the
+x64 DMG into `.cache/downloads/darwin-x64/` first; the command names the exact path
+it expects and fails loudly rather than silently skipping the comparison.
+
 `scripts/compare-mac-architectures.mjs` mounts or reads both artifacts, rebuilds
-a complete per-file inventory of each `app.asar`, and exits non-zero if the
-renderer is not byte-identical. Measured (681 arm64 entries, 679 x64 entries):
+a per-file inventory of each `app.asar` — hashing packed entries from the archive
+body and unpacked entries from `app.asar.unpacked/` — and exits non-zero if the
+renderer is not byte-identical. It refuses to report on any shared entry for which
+either side lacks a hash of real bytes, so a file it could not open can never be
+counted as identical. Each report records `hashedSharedFileCount` alongside
+`sharedFileCount`, making the coverage of a run visible in its own output.
+
+Measured (681 arm64 entries = 145 packed + 536 unpacked; 679 x64 entries =
+145 packed + 534 unpacked; 676 shared paths, all 676 byte-compared):
 
 - The two `app.asar` archives are **not** byte-identical.
 - The renderer **is** byte-identical: all 131 `dist/renderer/**` files match
   exactly, so renderer provenance is shared across architectures rather than
-  weakened for either.
-- 8 files differ by architecture, all native or native-packaging related:
+  weakened for either. No renderer entry is unpacked, so this is measured
+  directly from archive bytes.
+- 8 entries exist on one side only, all native or native-packaging related:
   `@anysphere/tree-chunk-napi` (`.darwin-arm64.node` vs `.darwin-x64.node`),
   `tree-sitter-bash` (`prebuilds/darwin-arm64` vs `prebuilds/darwin-x64`), and
   `whichlang-node`, which arm64 ships as a separate
-  `whichlang-node-darwin-arm64/` package and x64 ships inside `whichlang-node/`.
-- 6 JavaScript bundles differ in bytes but not in meaning. Each embeds
-  Buildkite CI job paths (`buildkite-job-<uuid>/sand-release-build-<uuid>.<suffix>`)
-  that differ per build. After normalizing only that pattern, all six hash
-  identically, which `npm run arch:compare` reports as
-  `onlyBuildPathDifferences: true`.
+  `whichlang-node-darwin-arm64/` package (binary plus `README.md` and
+  `package.json`) and x64 ships as the binary alone inside `whichlang-node/`.
+- 40 shared paths differ in bytes. `onlyBuildPathDifferences` is `false`, and the
+  40 divide as follows:
+  - **4 are genuinely architectural.** Three native modules are per-architecture
+    Mach-O bundles (`better-sqlite3`, `cursor-proclist`, and `tree-sitter`'s
+    `tree_sitter_runtime_binding.node`), and `dist/deps/runtime-deps-manifest.json`
+    declares `"arch"` and lists the per-architecture native filenames.
+  - **6 packed JavaScript bundles differ only by CI build path.** Each embeds
+    Buildkite job paths (`buildkite-job-<uuid>/sand-release-build-<uuid>.<suffix>`)
+    that differ per build; after normalizing only that pattern all six hash
+    identically, reported per record as `identicalAfterNormalizingBuildPaths`.
+  - **28 are node-gyp build residue** shipped inside `dist/deps/**` (`build/Makefile`,
+    `build/config.gypi`, `build/Release/.deps/**/*.o.d` and similar), differing only
+    by CI environment paths.
+  - **2 are `dist/native/**` executables**, and their difference is *not*
+    architectural — see below.
 
 `dist/native/sand-op-launcher` and `dist/native/sand-webauthn-signer` are
-already universal (`x86_64 arm64`) in both artifacts.
+already universal (`x86_64 arm64`) in both artifacts. They differ in bytes between
+the two release artifacts, but not in machine code: thinning each slice with `lipo`
+and comparing shows `sand-op-launcher` has zero differing bytes before its
+`LC_CODE_SIGNATURE` in either slice (only the signature blob differs), and
+`sand-webauthn-signer` differs only in its 16-byte `LC_UUID` and in embedded Rust
+panic-path strings containing per-build Buildkite paths. Same code, two CI runs,
+two signings.
 
 Because `@anysphere/tree-chunk-napi` and `whichlang-node` are proprietary
 prebuilt binaries with no buildable source in this repository, an Intel package
@@ -225,7 +257,10 @@ hard prerequisite for Intel support.
 The repository preserves the original macOS arm64 artifact and the matching
 Windows x64 installer through Git LFS. The Windows artifact identity is:
 
-- Installer URL: `https://downloads.cursor.com/grokbot/stable/win32-x64/0.18.0/Grok_Bot_0.18.0_Setup.exe`
+- Installer URL: `https://downloads.cursor.com/sand/stable/win32-x64/0.18.0/Grok_Bot_0.18.0_Setup.exe`
+  (re-verified by downloading the artifact in full and confirming its SHA-256; the
+  original `grokbot/` prefix now returns 403 for this object, as it does for every
+  architecture and version)
 - Installer SHA-256: `464079a15ef5fa8b61ccea8fffcc78f63cfcf6df65fb0ad5e725d8b95f7e437e`
 - Preservation manifest: `research-archives/original/0.18.0/artifacts.json`
 

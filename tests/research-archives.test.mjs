@@ -31,8 +31,11 @@ test("preserved 0.18.0 installers match the exact public release inventory", asy
     );
     assert.match(artifact.path, /^(macos-arm64\/[^/]+\.dmg|macos-x64\/[^/]+\.dmg|windows-x64\/[^/]+\.exe)$/);
     assert.match(artifact.sha256, /^[0-9a-f]{64}$/);
-    // The `grokbot/` prefix these artifacts were first recorded under is no
-    // longer served; upstream publishes them under `sand/`.
+    // The `grokbot/` prefix these artifacts were first recorded under returns 403
+    // for every architecture and version; upstream serves them under `sand/`.
+    // Each recorded `sand/` URL was verified by downloading the artifact in full
+    // and confirming its SHA-256 against the value recorded here, so this
+    // assertion guards a measured fact rather than an assumed one.
     assert.match(artifact.sourceUrl, /^https:\/\/downloads\.cursor\.com\/sand\/stable\//);
     assert.equal(typeof artifact.preserved, "boolean");
     const file = path.join(archiveRoot, artifact.path);

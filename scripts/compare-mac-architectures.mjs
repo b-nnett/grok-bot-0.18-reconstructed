@@ -12,7 +12,7 @@
 // back to mounting its cached or preserved DMG read-only.
 import { createHash } from "node:crypto";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
-import { openSync, readSync, closeSync } from "node:fs";
+import { openSync, readSync, closeSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -28,10 +28,18 @@ const BUILDKITE = /buildkite-job-[0-9a-f-]{36}\/sand-release-build-[0-9a-f-]{36}
 
 const exists = async target => access(target).then(() => true, () => false);
 
-// Reads an ASAR into a path -> {bytes, sha256} inventory. The data section
-// starts at a 4-byte aligned offset recorded in the pickle header, not simply
-// after the JSON, so it is read from the header rather than assumed.
-function readAsarInventory(archive) {
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+// Reads an ASAR into a path -> {bytes, sha256, buffer} inventory. The data
+// section starts at a 4-byte aligned offset recorded in the pickle header, not
+// simply after the JSON, so it is read from the header rather than assumed.
+//
+// Entries the header marks `unpacked` carry no bytes inside the archive: they
+// live beside it under `app.asar.unpacked/`. Those bytes are read from there so
+// that every entry in the inventory carries a hash of real bytes. An entry that
+// cannot be hashed is never recorded - a comparison that could not be performed
+// must surface as an error, never as a pair of absent hashes that compare equal.
+function readAsarInventory(archive, unpackedRoot) {
   const fd = openSync(archive, "r");
   try {
     const head = Buffer.alloc(16);
@@ -41,18 +49,45 @@ function readAsarInventory(archive) {
     const raw = Buffer.alloc(jsonLength);
     readSync(fd, raw, 0, jsonLength, 16);
     const inventory = new Map();
+    const unreadable = [];
     (function walk(node, prefix) {
       for (const [name, entry] of Object.entries(node.files ?? {})) {
         const relative = prefix ? `${prefix}/${name}` : name;
-        if (entry.files) walk(entry, relative);
-        else if (entry.unpacked) inventory.set(relative, { bytes: entry.size ?? null, sha256: null, unpacked: true });
-        else {
-          const buffer = Buffer.alloc(entry.size);
-          readSync(fd, buffer, 0, entry.size, base + Number(entry.offset));
-          inventory.set(relative, { bytes: entry.size, sha256: sha256(buffer), buffer });
+        if (entry.files) {
+          walk(entry, relative);
+          continue;
         }
+        if (entry.unpacked) {
+          const source = path.join(unpackedRoot, ...relative.split("/"));
+          let buffer;
+          try {
+            buffer = readFileSync(source);
+          } catch (cause) {
+            unreadable.push(`${relative} (unpacked, expected at ${source}: ${cause.code ?? cause.message})`);
+            continue;
+          }
+          inventory.set(relative, { bytes: buffer.length, sha256: sha256(buffer), buffer, unpacked: true });
+          continue;
+        }
+        // Anything else must be a packed regular file with a real extent. A
+        // symlink or a size-less node has no bytes here, and guessing is worse
+        // than refusing.
+        if (!Number.isInteger(entry.size) || !Number.isFinite(Number(entry.offset))) {
+          unreadable.push(`${relative} (packed entry has no readable extent in the archive header)`);
+          continue;
+        }
+        const buffer = Buffer.alloc(entry.size);
+        readSync(fd, buffer, 0, entry.size, base + Number(entry.offset));
+        inventory.set(relative, { bytes: entry.size, sha256: sha256(buffer), buffer, unpacked: false });
       }
     })(JSON.parse(raw.toString("utf8")), "");
+    if (unreadable.length > 0) {
+      throw new Error(
+        `${unreadable.length} entr${unreadable.length === 1 ? "y" : "ies"} of ${archive} could not be read, so no ` +
+          `cross-architecture comparison of this archive is possible:\n  ${unreadable.slice(0, 20).join("\n  ")}` +
+          `${unreadable.length > 20 ? `\n  ... and ${unreadable.length - 20} more` : ""}`
+      );
+    }
     return inventory;
   } finally {
     closeSync(fd);
@@ -87,7 +122,13 @@ export async function compareMacArchitectures({ apps } = {}) {
   const inventories = {};
   for (const arch of supportedMacArches) {
     const archive = path.join(apps[arch], "Contents", "Resources", "app.asar");
-    inventories[arch] = { app: apps[arch], archive, asarSha256: sha256(await readFile(archive)), files: readAsarInventory(archive) };
+    const unpackedRoot = path.join(apps[arch], "Contents", "Resources", "app.asar.unpacked");
+    inventories[arch] = {
+      app: apps[arch],
+      archive,
+      asarSha256: sha256(await readFile(archive)),
+      files: readAsarInventory(archive, unpackedRoot),
+    };
   }
   const [left, right] = supportedMacArches;
   const leftFiles = inventories[left].files;
@@ -100,8 +141,18 @@ export async function compareMacArchitectures({ apps } = {}) {
   for (const relative of shared) {
     const a = leftFiles.get(relative);
     const b = rightFiles.get(relative);
+    // Belt and braces: "no hash" must never be able to masquerade as "equal
+    // hashes". readAsarInventory already refuses to record an unhashed entry.
+    if (!SHA256_HEX.test(a.sha256 ?? "") || !SHA256_HEX.test(b.sha256 ?? "")) {
+      throw new Error(`Refusing to report on "${relative}": one or both sides carry no hash of real bytes.`);
+    }
     if (a.sha256 === b.sha256) continue;
-    const record = { path: relative, [`${left}Sha256`]: a.sha256, [`${right}Sha256`]: b.sha256 };
+    const record = {
+      path: relative,
+      unpacked: a.unpacked === true || b.unpacked === true,
+      [`${left}Sha256`]: a.sha256,
+      [`${right}Sha256`]: b.sha256,
+    };
     if (a.buffer && b.buffer) {
       const normalizedA = sha256(Buffer.from(a.buffer.toString("binary").replace(BUILDKITE, "<BUILDKITE>"), "binary"));
       const normalizedB = sha256(Buffer.from(b.buffer.toString("binary").replace(BUILDKITE, "<BUILDKITE>"), "binary"));
@@ -114,13 +165,21 @@ export async function compareMacArchitectures({ apps } = {}) {
   const rendererDiffering = differing.filter(record => record.path.startsWith("dist/renderer/"));
 
   return {
-    schemaVersion: 1,
+    // 2: unpacked entries are hashed from app.asar.unpacked/ instead of being
+    // recorded with a null hash that compared equal to the other side's null.
+    schemaVersion: 2,
     architectures: Object.fromEntries(supportedMacArches.map(arch => [arch, {
       app: inventories[arch].app,
       asarSha256: inventories[arch].asarSha256,
       entryCount: inventories[arch].files.size,
+      packedEntryCount: [...inventories[arch].files.values()].filter(entry => !entry.unpacked).length,
+      unpackedEntryCount: [...inventories[arch].files.values()].filter(entry => entry.unpacked).length,
     }])),
     asarIdentical: inventories[left].asarSha256 === inventories[right].asarSha256,
+    sharedFileCount: shared.length,
+    // Every shared entry reaches the diff loop with a hash of real bytes, so
+    // this is the whole shared inventory, not the subset that was readable.
+    hashedSharedFileCount: shared.length,
     [`${left}Only`]: leftOnly,
     [`${right}Only`]: rightOnly,
     differing,
@@ -148,7 +207,7 @@ if (import.meta.filename === process.argv[1]) {
     }
     console.error(
       `Renderer byte-identical across architectures (${report.renderer.sharedFileCount} files). ` +
-        `${report.differing.length} shared file(s) differ overall` +
+        `${report.differing.length} of ${report.sharedFileCount} shared file(s) differ overall` +
         `${report.onlyBuildPathDifferences ? ", all only by embedded CI build paths" : ""}.`
     );
   } finally {

@@ -92,7 +92,9 @@ Open **Settings → Router** to choose the backend used for new turns:
 Cursor is the default. Claude Code and Codex do not require separate API keys
 when their local clients are already authenticated. The application preserves
 streaming responses, thinking state, reactions, rich plugin mentions, and MCP
-tool execution across routed conversations.
+tool execution across routed conversations. Of these, only streaming through a
+routed conversation has been re-verified since the architecture refactor, and
+only on Intel; see [Architecture support status](#architecture-support-status).
 
 **Usage & Billing** shows the locally recorded request and token totals for
 providers that return usage data. These figures are activity records, not an
@@ -249,8 +251,13 @@ Generated directories including `.cache`, `.build`, `dist`, `src/app/dist`,
 ## Project status
 
 The app launches and the core reconstructed flows are usable, including routed
-inference, connected plugins, and the local Docker sandbox. This is still an
-experimental reconstruction: it targets one pinned macOS release per
+inference, connected plugins, and the local Docker sandbox. That description
+reflects the arm64 path as it stood before the architecture refactor; read
+[Architecture support status](#architecture-support-status) for what has actually
+been measured since, on which architecture, and what has not. In particular,
+plugin and sandbox flows have not been exercised on Intel, and no
+GUI-driven turn has been completed on either architecture since the refactor.
+This is still an experimental reconstruction: it targets one pinned macOS release per
 architecture, depends on external provider sessions, and does not promise
 compatibility with future Grok Bot versions.
 
