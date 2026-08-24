@@ -37,15 +37,31 @@ const REQUIRED_ROOTS = [
   "Contents/Resources/app.asar.unpacked/dist/node-deps",
 ];
 
-async function readHead(file, length) {
+async function readAt(file, offset, length) {
   const handle = await open(file, "r");
   try {
     const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    const { bytesRead } = await handle.read(buffer, 0, length, offset);
     return buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
   }
+}
+
+const readHead = (file, length) => readAt(file, 0, length);
+
+// Reads the CPU type out of a thin Mach-O header at `offset`, or null when
+// there is no Mach-O header there.
+async function machOCpuTypeAt(file, offset) {
+  const head = await readAt(file, offset, 8);
+  if (head.length < 8) return null;
+  const magic = head.readUInt32LE(0);
+  if (magic !== MH_MAGIC_64 && magic !== MH_CIGAM_64 && magic !== MH_MAGIC_32 && magic !== MH_CIGAM_32) return null;
+  const swapped = magic === MH_CIGAM_64 || magic === MH_CIGAM_32;
+  return {
+    cpuType: swapped ? head.readInt32BE(4) : head.readInt32LE(4),
+    bits: magic === MH_MAGIC_64 || magic === MH_CIGAM_64 ? 64 : 32,
+  };
 }
 
 // Returns null for anything that is not a Mach-O image.
@@ -60,18 +76,29 @@ export async function inspectMachO(file) {
     const count = head.readUInt32BE(4);
     if (count === 0 || count > 64) throw new Error(`implausible fat arch count ${count} in ${file}`);
     const entrySize = wide ? 32 : 20;
-    const table = await readHead(file, 8 + count * entrySize);
+    const headerLength = 8 + count * entrySize;
+    const table = await readHead(file, headerLength);
+    if (table.length < headerLength) throw new Error(`truncated fat header in ${file}`);
     const slices = [];
     for (let index = 0; index < count; index += 1) {
-      slices.push(table.readInt32BE(8 + index * entrySize));
+      const entry = 8 + index * entrySize;
+      const declared = table.readInt32BE(entry);
+      const offset = wide ? Number(table.readBigUInt64BE(entry + 8)) : table.readUInt32BE(entry + 8);
+      // A fat table is the image's own claim about its payload. Read each
+      // slice's real Mach-O header and audit that instead, so a crafted table
+      // cannot present arm64 machine code as an x86_64 slice.
+      const actual = await machOCpuTypeAt(file, offset);
+      if (actual == null) throw new Error(`fat slice ${index} at offset ${offset} is not a Mach-O image in ${file}`);
+      if (actual.cpuType !== declared) {
+        throw new Error(`fat header declares ${cpuName(declared)} for slice ${index} but the slice itself is ${cpuName(actual.cpuType)} in ${file}`);
+      }
+      slices.push(actual.cpuType);
     }
     return { kind: "fat", slices };
   }
   if (leMagic === MH_MAGIC_64 || leMagic === MH_CIGAM_64 || leMagic === MH_MAGIC_32 || leMagic === MH_CIGAM_32) {
-    const swapped = leMagic === MH_CIGAM_64 || leMagic === MH_CIGAM_32;
-    const bits = leMagic === MH_MAGIC_64 || leMagic === MH_CIGAM_64 ? 64 : 32;
-    const cpuType = swapped ? head.readInt32BE(4) : head.readInt32LE(4);
-    return { kind: "thin", bits, slices: [cpuType] };
+    const thin = await machOCpuTypeAt(file, 0);
+    return { kind: "thin", bits: thin.bits, slices: [thin.cpuType] };
   }
   return null;
 }
@@ -173,5 +200,10 @@ if (import.meta.filename === process.argv[1]) {
     for (const failure of report.failures) console.error(`  ${failure.path}: ${failure.reason}`);
     process.exit(1);
   }
-  console.error(`Architecture audit passed: ${report.machOCount} Mach-O components, all ${report.expectedCpuType}.`);
+  const universal = report.machO.filter(record => record.kind === "fat");
+  const detail = universal.length === 0
+    ? `all thin ${report.expectedCpuType}`
+    : `${report.machOCount - universal.length} thin ${report.expectedCpuType} + ${universal.length} universal carrying a verified ${report.expectedCpuType} slice (${universal.map(record => record.path).join(", ")})`;
+  console.error(`Architecture audit passed: ${report.machOCount} Mach-O components, ${detail}.`);
+  console.error("Scope: every Mach-O found carries a slice for the target. The audit does not assert that the expected set of components is present -- removal is covered by npm run verify.");
 }

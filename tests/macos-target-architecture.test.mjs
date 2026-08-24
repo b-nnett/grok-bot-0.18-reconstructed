@@ -36,13 +36,29 @@ function buildThinMachO({ cpuType, cpuSubtype = 0, signatureBytes = 32, magic = 
   return Buffer.concat([header, command, Buffer.alloc(signatureBytes, 0xab)]);
 }
 
-function buildFatMachO() {
-  const head = Buffer.alloc(8 + 20 * 2);
-  head.writeUInt32BE(0xcafebabe, 0);
-  head.writeUInt32BE(2, 4);
-  head.writeInt32BE(CPU_TYPE_X86_64, 8);
-  head.writeInt32BE(CPU_TYPE_ARM64, 28);
-  return head;
+// A real universal image: a fat table plus the slice payloads it points at.
+// `actual` lets a test build one whose table lies about what its slices contain.
+function buildFatMachO({ declared = [CPU_TYPE_X86_64, CPU_TYPE_ARM64], actual } = {}) {
+  const slices = actual ?? declared;
+  const entrySize = 20;
+  const sliceSize = 64;
+  const offsets = declared.map((_, index) => 4096 * (index + 1));
+  const buffer = Buffer.alloc(offsets[offsets.length - 1] + sliceSize);
+  buffer.writeUInt32BE(0xcafebabe, 0);
+  buffer.writeUInt32BE(declared.length, 4);
+  declared.forEach((cpuType, index) => {
+    const entry = 8 + index * entrySize;
+    buffer.writeInt32BE(cpuType, entry);
+    buffer.writeInt32BE(0, entry + 4);
+    buffer.writeUInt32BE(offsets[index], entry + 8);
+    buffer.writeUInt32BE(sliceSize, entry + 12);
+    buffer.writeUInt32BE(12, entry + 16);
+  });
+  slices.forEach((cpuType, index) => {
+    buffer.writeUInt32LE(0xfeedfacf, offsets[index]);
+    buffer.writeInt32LE(cpuType, offsets[index] + 4);
+  });
+  return buffer;
 }
 
 const PLIST = version => `<?xml version="1.0" encoding="UTF-8"?>
@@ -172,7 +188,13 @@ test("the signature-excluded hash still distinguishes architectures", () => {
   assert.equal(signatureExcludedMachOHash(intel), signatureExcludedMachOHash(intelResigned));
 });
 
-test("a runtime is rejected when its architecture does not match the target", async () => {
+// validateRuntimeApp reads CFBundleShortVersionString with /usr/bin/plutil, an
+// absolute macOS path, so these three cannot run on a Linux CI runner. Forcing
+// process.platform on a Mac does not expose that: the real binary is still
+// there. Skip on the platform, the same way the ASAR test below does.
+const MACOS_ONLY = { skip: process.platform !== "darwin" ? "macOS only (validateRuntimeApp spawns /usr/bin/plutil)" : false };
+
+test("a runtime is rejected when its architecture does not match the target", MACOS_ONLY, async () => {
   const root = await mkdtemp(path.join(tmpdir(), "grok-bot-arch-"));
   try {
     const intelApp = await makeRuntimeApp(root, { cpuType: CPU_TYPE_X86_64, arch: "x64" });
@@ -183,7 +205,7 @@ test("a runtime is rejected when its architecture does not match the target", as
   }
 });
 
-test("a runtime is rejected when its native manifest disagrees with its shell", async () => {
+test("a runtime is rejected when its native manifest disagrees with its shell", MACOS_ONLY, async () => {
   const root = await mkdtemp(path.join(tmpdir(), "grok-bot-manifest-"));
   try {
     // An Intel shell carrying an arm64 native manifest must never be accepted.
@@ -194,7 +216,7 @@ test("a runtime is rejected when its native manifest disagrees with its shell", 
   }
 });
 
-test("a runtime is rejected when its version is wrong", async () => {
+test("a runtime is rejected when its version is wrong", MACOS_ONLY, async () => {
   const root = await mkdtemp(path.join(tmpdir(), "grok-bot-version-"));
   try {
     const app = await makeRuntimeApp(root, { version: "0.24.0" });
@@ -384,6 +406,28 @@ test("the architecture audit surfaces an unreadable tree instead of skipping it"
       /ENOENT/,
       "an unwalkable tree must raise, never report an empty clean audit",
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a fat header that lies about its slices is rejected", async () => {
+  // The defect this guards: the audit read each slice's CPU type out of the fat
+  // table, which is the image's own claim about itself, and never opened the
+  // slice. A universal declaring x86_64 over arm64 machine code passed as
+  // "all x86_64" - the claim the audit exists to make.
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-fatlie-"));
+  try {
+    const honest = path.join(root, "honest");
+    const lying = path.join(root, "lying");
+    await writeFile(honest, buildFatMachO({ declared: [CPU_TYPE_X86_64, CPU_TYPE_ARM64] }));
+    await writeFile(lying, buildFatMachO({ declared: [CPU_TYPE_X86_64], actual: [CPU_TYPE_ARM64] }));
+
+    const inspected = await inspectMachO(honest);
+    assert.equal(inspected.kind, "fat");
+    assert.deepEqual(inspected.slices, [CPU_TYPE_X86_64, CPU_TYPE_ARM64]);
+
+    await assert.rejects(inspectMachO(lying), /declares x86_64 for slice 0 but the slice itself is arm64/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
