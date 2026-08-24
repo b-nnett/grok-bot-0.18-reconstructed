@@ -192,11 +192,25 @@ test("a runtime is rejected when its version is wrong", async () => {
   }
 });
 
-test("canonical artifact verification requires an explicit target descriptor", async () => {
-  await assert.rejects(
-    verifyOfficialMacReference({ runtimeApp: "/nonexistent/Grok Bot.app" }),
-    /explicit macOS target descriptor is required/,
-  );
+test("canonical artifact verification requires a COMPLETE target descriptor", async () => {
+  const complete = macTargetForArch("x64");
+  const partials = [
+    undefined,
+    {},
+    { ...complete, platform: "win32" },
+    { ...complete, arch: "universal" },
+    { ...complete, shellSha256: undefined },
+    { ...complete, asarSha256: "not-a-hash" },
+    { ...complete, signatureExcludedMachOHash: undefined },
+    { ...complete, machOCpuType: undefined },
+  ];
+  for (const target of partials) {
+    await assert.rejects(
+      verifyOfficialMacReference({ runtimeApp: "/nonexistent/Grok Bot.app", target }),
+      /complete macOS target descriptor is required/,
+      `partial descriptor ${JSON.stringify(target && Object.keys(target).length ? "mutated" : target)} must be refused`,
+    );
+  }
 });
 
 test("the unpacked runtime manifest check never assumes an architecture", async () => {
