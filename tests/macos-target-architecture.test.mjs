@@ -271,3 +271,23 @@ test("Mach-O detection is content-based, not extension-based", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("an ASAR can never be produced for a non-host architecture", async () => {
+  const previous = process.env.GROK_BOT_TARGET_ARCH;
+  process.env.GROK_BOT_TARGET_ARCH = process.arch === "arm64" ? "x64" : "arm64";
+  try {
+    const builders = await import("../scripts/clean-build.mjs");
+    // Both ASAR entry points must refuse before doing any work, so the override
+    // cannot mislabel an archive's embedded provenance.
+    for (const name of ["buildReconstructedAsar", "buildFidelityReconstructedAsar"]) {
+      await assert.rejects(
+        builders[name](),
+        /build host architecture must equal the target architecture/,
+        `${name} must refuse a non-host target`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GROK_BOT_TARGET_ARCH;
+    else process.env.GROK_BOT_TARGET_ARCH = previous;
+  }
+});
