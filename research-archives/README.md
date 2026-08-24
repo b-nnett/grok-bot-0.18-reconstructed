@@ -14,9 +14,10 @@ used by the reconstruction. The large binaries are tracked with Git LFS.
 The macOS x64 DMG is listed for identity only and is **not** redistributed here
 (`preserved: false` in `artifacts.json`); its bytes are absent from the repository.
 
-The browser download metadata on the archived local copies identified the URLs
-above. The macOS checksum also matches the independent pin used by the build
-toolchain.
+Each `sand/` URL above was verified by downloading the artifact in full and
+confirming its SHA-256 against the digest recorded here. Earlier revisions recorded
+a `grokbot/` prefix that upstream no longer serves. Both macOS checksums also match
+the independent pin used by the build toolchain (`scripts/lib/mac-targets.mjs`).
 
 ## Fetching and verification
 

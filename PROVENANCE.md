@@ -34,9 +34,13 @@ unsuffixed. Both were verified as Developer ID signed by Anysphere Incorporated
 (Team ID `DCNK4UB866`) and notarized.
 
 The Intel DMG SHA-256 above was independently corroborated against the
-`grok-bot` Homebrew cask as published for 0.18.0, which records the same digest.
-The same cask records the arm64 digest, which matches the artifact preserved in
-this repository byte for byte.
+`grok-bot` Homebrew cask at `Homebrew/homebrew-cask@194f6f585751`
+(`Casks/g/grok-bot.rb`, commit "grok-bot 0.18.0", 2026-08-13), which pins
+per-architecture digests for 0.18.0 and records the same Intel digest. That
+revision matters: casks are updated in place, and the cask at `HEAD` today is
+version 0.24.0 with entirely different digests. The pinned cask's arm64 digest
+matches the artifact preserved in this repository byte for byte, which is what
+makes its Intel digest corroboration rather than a second guess.
 
 ### Reproducing the signature and notarization claims
 
@@ -189,7 +193,10 @@ each artifact in full and confirming its SHA-256.
 
 ## Relationship between the two architectures
 
-Reproduce everything in this section with:
+Reproduce the inventory, the renderer result and the differing-file list in this
+section with the command below. The residue categorization, the `lipo` analysis and
+the toolchain observation further down are hand measurements against the two
+mounted artifacts, not outputs of this command.
 
 ```
 npm run arch:compare
@@ -240,15 +247,19 @@ Measured (681 arm64 entries = 145 packed + 536 unpacked; 679 x64 entries =
     Buildkite job paths (`buildkite-job-<uuid>/sand-release-build-<uuid>.<suffix>`)
     that differ per build; after normalizing only that pattern all six hash
     identically, reported per record as `identicalAfterNormalizingBuildPaths`.
-  - **28 are node-gyp build residue** shipped inside `dist/deps/**` (`build/Makefile`,
-    `build/config.gypi`, `build/Release/.deps/**/*.o.d` and similar). 13 of the 28
-    hash identically once Buildkite paths are normalized and are reported
-    `identicalAfterNormalizingBuildPaths: true`. The remaining **15 differ in content,
-    not only in paths**, and the tool reports them as such: the two releases were
-    built in different environments, and `build/config.gypi` records a different
-    `protobufjs` override pin (`7.5.3` against `7.6.1`) alongside node-gyp and pnpm
-    toolchain paths. This is build-time residue - dependency files, makefiles and
-    generated configuration - not loadable code; no shipped executable is affected.
+  - **28 are build residue** shipped inside `dist/deps/**` (`build/Makefile`,
+    `build/config.gypi`, `build/Release/.deps/**/*.o.d`, and npm `.bin` shims).
+    **None is architecturally meaningful**: the Intel artifact's residue still records
+    `"target_arch": "arm64"`, so it is stale metadata carried into the Intel build
+    rather than an Intel/arm64 difference. Of the 28, `npm run arch:compare` itself
+    shows **13** identical once the Buildkite job path is normalized
+    (`identicalAfterNormalizingBuildPaths: true`); a further **2** become identical
+    once the CI pnpm store name is normalized too, which that pattern does not cover.
+    The remaining **13 differ for a reason that is not a path**: the two release
+    builds used different Node toolchains, and `build/config.gypi` also records a
+    different `protobufjs` override pin (`7.5.3` against `7.6.1`). Those last two
+    points come from diffing the mounted artifacts by hand, not from
+    `npm run arch:compare`. All 28 are build-time residue, not loadable code.
   - **2 are `dist/native/**` executables**, and their difference is *not*
     architectural — see below.
 
