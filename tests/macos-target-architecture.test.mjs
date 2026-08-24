@@ -121,14 +121,26 @@ test("a non-host architecture is always refused for a native build", () => {
 });
 
 test("target selection derives from the host and is refused off macOS", () => {
-  if (process.platform !== "darwin") {
-    // macOS packaging targets must not resolve at all on another platform.
-    assert.throws(() => resolveMacTarget(), /targets macOS only/);
-    return;
+  // Cleared so the assertion reflects the host, not whatever the developer or CI
+  // happens to have exported.
+  const previous = process.env.GROK_BOT_TARGET_ARCH;
+  delete process.env.GROK_BOT_TARGET_ARCH;
+  try {
+    if (process.platform !== "darwin") {
+      // macOS packaging targets must not resolve at all on another platform.
+      assert.throws(() => resolveMacTarget(), /targets macOS only/);
+      return;
+    }
+    assert.equal(resolveMacTarget().arch, process.arch);
+    assert.equal(resolveMacTarget({ arch: "x64" }).arch, "x64");
+    assert.equal(resolveMacTarget({ arch: "arm64" }).arch, "arm64");
+    // The override is honoured when set, but never silently changes the default.
+    process.env.GROK_BOT_TARGET_ARCH = "x64";
+    assert.equal(resolveMacTarget().arch, "x64");
+  } finally {
+    if (previous === undefined) delete process.env.GROK_BOT_TARGET_ARCH;
+    else process.env.GROK_BOT_TARGET_ARCH = previous;
   }
-  assert.equal(resolveMacTarget().arch, process.arch);
-  assert.equal(resolveMacTarget({ arch: "x64" }).arch, "x64");
-  assert.equal(resolveMacTarget({ arch: "arm64" }).arch, "arm64");
 });
 
 test("Mach-O parsing accepts each architecture only under its own expectation", () => {
@@ -224,19 +236,23 @@ test("the unpacked runtime manifest check never assumes an architecture", async 
 });
 
 // Builds the minimum bundle shape the architecture audit insists on covering.
-async function makePackagedApp(root, { plant } = {}) {
+async function makePackagedApp(root, { plant, emptyRoot } = {}) {
   const app = path.join(root, "Packaged.app");
   const unpacked = path.join(app, "Contents", "Resources", "app.asar.unpacked", "dist");
+  const frameworks = path.join(app, "Contents", "Frameworks");
   await mkdir(path.join(app, "Contents", "MacOS"), { recursive: true });
-  await mkdir(path.join(app, "Contents", "Frameworks"), { recursive: true });
-  await mkdir(path.join(unpacked, "deps"), { recursive: true });
-  await mkdir(path.join(unpacked, "native"), { recursive: true });
+  await mkdir(frameworks, { recursive: true });
+  for (const leaf of ["deps", "native", "node-deps"]) await mkdir(path.join(unpacked, leaf), { recursive: true });
   await writeFile(path.join(app, "Contents", "MacOS", "Grok Bot"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
+  // Every required root must hold real native code, mirroring a real bundle.
+  await writeFile(path.join(frameworks, "Electron Framework"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
   await writeFile(path.join(unpacked, "deps", "ok.node"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
+  await writeFile(path.join(unpacked, "node-deps", "parser.node"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
   // Non-native assets must never be mistaken for a problem.
   await writeFile(path.join(unpacked, "deps", "package.json"), '{"name":"x"}');
   await writeFile(path.join(unpacked, "native", "launcher"), buildFatMachO());
   if (plant) await writeFile(path.join(unpacked, "deps", plant.name), buildThinMachO({ cpuType: plant.cpuType }));
+  if (emptyRoot) await rm(path.join(app, emptyRoot), { recursive: true, force: true }).then(() => mkdir(path.join(app, emptyRoot), { recursive: true }));
   return app;
 }
 
@@ -247,7 +263,11 @@ test("the architecture audit passes a clean Intel package and ignores non-native
     const report = await auditPackageArchitecture({ appPath: app, target: macTargetForArch("x64") });
     assert.deepEqual(report.failures, []);
     assert.deepEqual(report.missingRoots, []);
-    assert.equal(report.machOCount, 3);
+    assert.equal(report.machOCount, 5);
+    assert.deepEqual(report.emptyRoots, []);
+    for (const [root, count] of Object.entries(report.coverage)) {
+      assert.ok(count > 0, `${root} must contain audited native code`);
+    }
     assert.ok(report.nonNativeFileCount >= 1, "package.json must be counted as non-native, not failed");
     // The universal launcher satisfies an Intel target because it has an x86_64 slice.
     assert.ok(report.machO.some(entry => entry.kind === "fat" && entry.slices.includes("x86_64")));
@@ -339,4 +359,32 @@ test("the shell invariant refuses an architecture-blind comparison", () => {
     () => inspectReconstructedMacShell(official, buildThinMachO({ cpuType: CPU_TYPE_ARM64 }), { expectedCpuType: CPU_TYPE_X86_64 }),
     /expected a x86_64 Mach-O executable, got arm64/,
   );
+});
+
+test("the architecture audit fails a package whose required root was emptied", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-audit-empty-"));
+  try {
+    // An emptied Frameworks tree is the exact shape that must never read as "passed":
+    // in a real bundle it carries the largest native payload.
+    const app = await makePackagedApp(root, { emptyRoot: "Contents/Frameworks" });
+    const report = await auditPackageArchitecture({ appPath: app, target: macTargetForArch("x64") });
+    assert.deepEqual(report.missingRoots, []);
+    assert.deepEqual(report.emptyRoots, ["Contents/Frameworks"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the architecture audit surfaces an unreadable tree instead of skipping it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-audit-unreadable-"));
+  try {
+    const app = await makePackagedApp(root);
+    await assert.rejects(
+      auditPackageArchitecture({ appPath: path.join(app, "Contents", "DoesNotExist"), target: macTargetForArch("x64") }),
+      /ENOENT/,
+      "an unwalkable tree must raise, never report an empty clean audit",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

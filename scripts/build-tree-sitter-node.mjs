@@ -75,7 +75,14 @@ async function pruneForeignPrebuilds(root, keep) {
   for (const packageName of packages) {
     const prebuilds = path.join(root, packageName, "prebuilds");
     let entries;
-    try { entries = await readdir(prebuilds, { withFileTypes: true }); } catch { continue; }
+    try {
+      entries = await readdir(prebuilds, { withFileTypes: true });
+    } catch (error) {
+      // A package without prebuilds is normal; an unreadable one must not be
+      // silently treated as "nothing to prune".
+      if (error?.code === "ENOENT") continue;
+      throw error;
+    }
     for (const entry of entries) {
       if (entry.name === keep) continue;
       await rm(path.join(prebuilds, entry.name), { recursive: true, force: true });

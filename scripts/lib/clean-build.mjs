@@ -215,7 +215,7 @@ async function buildRuntimeDistribution({ outputRoot, composition, rendererMode 
     path.join(outputRoot, "dist/box-exec-daemon/main.cjs"),
   ], { cwd: repoRoot });
   await bundleVirtual("local-exec-daemon", localExecDaemonEntry, path.join(outputRoot, "dist/local-exec-daemon/main.cjs"));
-  await stageNodeTreeSitterRuntime(outputRoot);
+  await stageNodeTreeSitterRuntime(outputRoot, { platform: resolveMacTarget().platform, arch: resolveMacTarget().arch });
   await bundleVirtual("node-agent-coordinator", coordinatorEntry, path.join(outputRoot, "dist/node-agent-coordinator/main.cjs"));
   let renderer;
   if (rendererMode === "clean-source") {
