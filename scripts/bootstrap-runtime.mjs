@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { archivedDmg, cachedDmg, cachedRuntimeApp, dmgSha256, dmgUrl } from "./lib/config.mjs";
+import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
 import { run } from "./lib/process.mjs";
 import { cacheRuntimeFromApp, hydrateSourcePayloadFromRuntime, validateRuntimeApp } from "./lib/runtime.mjs";
 import { SYSTEM_TOOLS } from "./lib/system-tools.mjs";
@@ -25,7 +25,8 @@ async function sha256(target) {
   return hash.digest("hex");
 }
 
-async function downloadDmg() {
+async function downloadDmg(target) {
+  const { cachedDmg, archivedDmg, dmgSha256, dmgUrl } = target;
   await mkdir(path.dirname(cachedDmg), { recursive: true });
   if (await exists(cachedDmg)) {
     const digest = await sha256(cachedDmg);
@@ -36,7 +37,7 @@ async function downloadDmg() {
   if (await exists(archivedDmg)) {
     const archivedDigest = await sha256(archivedDmg);
     if (archivedDigest !== dmgSha256) {
-      throw new Error(`Archived DMG checksum mismatch: expected ${dmgSha256}, got ${archivedDigest}. Run git lfs pull before bootstrapping.`);
+      throw new Error(`Archived ${target.arch} DMG checksum mismatch: expected ${dmgSha256}, got ${archivedDigest}. Run git lfs pull before bootstrapping.`);
     }
     console.log(`Using archived release ${archivedDmg}`);
     await copyFile(archivedDmg, cachedDmg);
@@ -59,33 +60,38 @@ async function downloadDmg() {
   await rename(partial, cachedDmg);
 }
 
-async function extractRuntime() {
+async function extractRuntime(target) {
   const mountRoot = await mkdtemp(path.join(tmpdir(), "grok-bot-018-mount-"));
   let attached = false;
   try {
-    await run(SYSTEM_TOOLS.hdiutil, ["attach", "-readonly", "-nobrowse", "-mountpoint", mountRoot, cachedDmg]);
+    await run(SYSTEM_TOOLS.hdiutil, ["attach", "-readonly", "-nobrowse", "-mountpoint", mountRoot, target.cachedDmg]);
     attached = true;
-    await cacheRuntimeFromApp(path.join(mountRoot, "Grok Bot.app"));
+    await cacheRuntimeFromApp(path.join(mountRoot, "Grok Bot.app"), target);
   } finally {
     if (attached) await run(SYSTEM_TOOLS.hdiutil, ["detach", mountRoot]);
     await rm(mountRoot, { recursive: true, force: true });
   }
 }
 
+// Native Node/Electron addons are compiled locally during the build, so the
+// bootstrapped runtime must match the host architecture.
+const target = assertNativeBuildHost(resolveMacTarget());
+console.log(`Bootstrapping the pinned Grok Bot ${target.upstreamVersion} ${target.platform}-${target.arch} runtime`);
+
 const configuredApp = process.env.GROK_BOT_018_APP?.trim();
 let runtimeApp;
 if (configuredApp) {
-  runtimeApp = await cacheRuntimeFromApp(configuredApp);
-} else if (await exists(cachedRuntimeApp)) {
-  runtimeApp = await validateRuntimeApp(cachedRuntimeApp);
+  runtimeApp = await cacheRuntimeFromApp(configuredApp, target);
+} else if (await exists(target.cachedRuntimeApp)) {
+  runtimeApp = await validateRuntimeApp(target.cachedRuntimeApp, target);
 } else {
-  await downloadDmg();
-  await extractRuntime();
-  runtimeApp = await validateRuntimeApp(cachedRuntimeApp);
+  await downloadDmg(target);
+  await extractRuntime(target);
+  runtimeApp = await validateRuntimeApp(target.cachedRuntimeApp, target);
 }
 
-const hydrated = await hydrateSourcePayloadFromRuntime(runtimeApp);
+const hydrated = await hydrateSourcePayloadFromRuntime(runtimeApp, { target });
 
-console.log(`Runtime ready: ${cachedRuntimeApp}`);
+console.log(`Runtime ready: ${target.cachedRuntimeApp}`);
 console.log(`Checksum-pinned source payload ready: ${hydrated.destination} (${hydrated.sha256})`);
 console.log("The checksum-pinned app supplies only the Electron shell, ABI-matched native dependencies, and explicitly documented build fallbacks.");

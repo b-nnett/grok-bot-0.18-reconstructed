@@ -18,7 +18,7 @@ import {
   stagedAppDir,
 } from "./config.mjs";
 import { packStagedAppWithIntegrity, verifyStagedPackageIntegrity } from "./asar-integrity.mjs";
-import { officialMacReleaseAsarHash } from "./macos-shell-invariant.mjs";
+import { resolveMacTarget } from "./mac-targets.mjs";
 import { stageNodeTreeSitterRuntime } from "../build-tree-sitter-node.mjs";
 import { run } from "./process.mjs";
 
@@ -163,6 +163,7 @@ async function sha256(target) {
 
 export async function createRendererArtifactProvenance({
   artifactRoot = path.join(repoRoot, "src", "app", "dist", "renderer"),
+  target = resolveMacTarget(),
 } = {}) {
   const relativeRoot = path.relative(repoRoot, artifactRoot).split(path.sep).join("/");
   if (relativeRoot.startsWith("../") || path.isAbsolute(relativeRoot)) {
@@ -180,7 +181,7 @@ export async function createRendererArtifactProvenance({
   return {
     schemaVersion: 1,
     upstreamVersion: "0.18.0",
-    upstreamAppAsarSha256: officialMacReleaseAsarHash,
+    upstreamAppAsarSha256: target.asarSha256,
     mode: "checksum-pinned-artifact-runtime",
     artifactRoot: relativeRoot,
     hashAlgorithm: "sha256",

@@ -8,6 +8,7 @@ import {
 } from "./lib/config.mjs";
 import { buildFidelityReconstructedAsar } from "./clean-build.mjs";
 import { signAppBundleAdHoc } from "./lib/codesign.mjs";
+import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
 import { verifyOfficialMacReference, verifyReconstructedMacPackage } from "./lib/macos-package-verification.mjs";
 import { run } from "./lib/process.mjs";
 import { SYSTEM_TOOLS } from "./lib/system-tools.mjs";
@@ -16,13 +17,18 @@ if (process.platform !== "darwin") {
   throw new Error("The reconstructed macOS application can only be packaged on macOS.");
 }
 
+// The package embeds locally compiled native addons, so the target architecture
+// is always the host architecture.
+const target = assertNativeBuildHost(resolveMacTarget());
+console.log(`Packaging for ${target.platform}-${target.arch}`);
+
 // Keep the checksum-pinned shipped renderer as the polished UI authority. Small
 // reconstructed UI extensions are installed by the clean preload, leaving the
 // original renderer chunks byte-for-byte intact.
 const { builtAsar, builtAsarUnpacked, runtimeApp } = await buildFidelityReconstructedAsar();
 // Keep the signed release audit separate from the reconstructed package audit:
 // the official app is reference-only and is never used as the runtime payload.
-await verifyOfficialMacReference({ runtimeApp });
+await verifyOfficialMacReference({ runtimeApp, target });
 await mkdir(outputDir, { recursive: true });
 await rm(outputApp, { recursive: true, force: true });
 await run(SYSTEM_TOOLS.ditto, [runtimeApp, outputApp]);
@@ -72,6 +78,7 @@ const verification = await verifyReconstructedMacPackage({
   reconstructedApp: outputApp,
   sourceUnpackedRoot: builtAsarUnpacked,
   packagedUnpackedRoot: packagedUnpacked,
+  target,
 });
 
-console.log(`Packaged application: ${outputApp} (${verification.runtime.nodeFileCount} native manifest entries, ${verification.runtime.runtimeFileCount} unpacked runtime files)`);
+console.log(`Packaged application: ${outputApp} (${target.platform}-${target.arch}, ${verification.runtime.nodeFileCount} native manifest entries, ${verification.runtime.runtimeFileCount} unpacked runtime files)`);

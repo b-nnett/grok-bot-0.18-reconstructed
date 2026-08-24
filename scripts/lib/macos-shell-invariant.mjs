@@ -1,13 +1,40 @@
 import { createHash } from "node:crypto";
+import { CPU_TYPE_ARM64, CPU_TYPE_X86_64 } from "./mac-targets.mjs";
 
-export const officialMacReleaseShellHash = "7fcdbad6228f0b7b90078c9f81968d9246c7f904e62cc5f2bce96dc504e3383e";
-export const officialMacReleaseAsarHash = "6665408168466f9cacc6087e917890c17f59d2e2e9c2404a5c4a59ad79c1de58";
-export const expectedSignatureExcludedMachOHash = "0076e3c5a6fda431b0a0c5bf25510c4b37562ff178d4f2053bac32f3885d6875";
+// Canonical per-architecture shell/app.asar identities live in ./mac-targets.mjs.
+// This module owns Mach-O parsing and structural comparison only.
+
+const MH_MAGIC_64 = 0xfeedfacf; // thin 64-bit, host byte order
+const MH_CIGAM_64 = 0xcffaedfe; // thin 64-bit, byte-swapped
+const FAT_MAGICS = new Set([0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca]);
+
+const CPU_TYPE_NAMES = new Map([
+  [CPU_TYPE_ARM64, "arm64"],
+  [CPU_TYPE_X86_64, "x86_64"],
+]);
+
+export const machOCpuTypeName = cpuType => CPU_TYPE_NAMES.get(cpuType) ?? `unknown (0x${(cpuType >>> 0).toString(16)})`;
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
-export function parseMachO(bytes) {
-  if (bytes.readUInt32LE(0) !== 0xfeedfacf) throw new Error("expected a thin arm64 Mach-O executable");
+// `expectedCpuType` is required by every release path. It is optional here only
+// so that diagnostic callers can inspect an unknown binary, and its absence
+// never relaxes a verification: the release callers always pass it.
+export function parseMachO(bytes, { expectedCpuType } = {}) {
+  const magic = bytes.readUInt32LE(0);
+  if (FAT_MAGICS.has(magic)) {
+    throw new Error("expected a thin 64-bit Mach-O executable, got a fat/universal binary");
+  }
+  if (magic === MH_CIGAM_64) {
+    throw new Error("expected a little-endian 64-bit Mach-O executable, got a byte-swapped image");
+  }
+  if (magic !== MH_MAGIC_64) {
+    throw new Error(`expected a thin 64-bit Mach-O executable, got magic 0x${magic.toString(16)}`);
+  }
+  const cpuType = bytes.readInt32LE(4);
+  if (expectedCpuType != null && cpuType !== expectedCpuType) {
+    throw new Error(`expected a ${machOCpuTypeName(expectedCpuType)} Mach-O executable, got ${machOCpuTypeName(cpuType)}`);
+  }
   const commandCount = bytes.readUInt32LE(16);
   let offset = 32;
   const commands = [];
@@ -102,9 +129,9 @@ export function structuralMachOFingerprint(parsed) {
   });
 }
 
-export function inspectReconstructedMacShell(officialBytes, reconstructedBytes) {
-  const official = parseMachO(officialBytes);
-  const reconstructed = parseMachO(reconstructedBytes);
+export function inspectReconstructedMacShell(officialBytes, reconstructedBytes, { expectedCpuType } = {}) {
+  const official = parseMachO(officialBytes, { expectedCpuType });
+  const reconstructed = parseMachO(reconstructedBytes, { expectedCpuType });
   return {
     officialMachO: official,
     reconstructedMachO: reconstructed,

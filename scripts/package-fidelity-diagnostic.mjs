@@ -9,6 +9,7 @@ import { extractFile } from "@electron/asar";
 import { buildFidelityReconstructedAsar } from "./clean-build.mjs";
 import { signAppBundleAdHoc } from "./lib/codesign.mjs";
 import { outputDir, repoRoot, sourceAppDir } from "./lib/config.mjs";
+import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
 import {
   verifyChecksumPinnedRendererPackage,
   verifyOfficialMacReference,
@@ -40,9 +41,11 @@ const built = await buildFidelityReconstructedAsar({
   unpackedRoot,
   cleanOutputRoot,
 });
-await verifyOfficialMacReference({ runtimeApp: built.runtimeApp });
+const target = assertNativeBuildHost(resolveMacTarget());
+await verifyOfficialMacReference({ runtimeApp: built.runtimeApp, target });
 const officialArchivePath = path.join(built.runtimeApp, "Contents", "Resources", "app.asar");
 const renderer = await verifyChecksumPinnedRendererPackage({
+  target,
   archivePath,
   sourceRendererRoot: path.join(sourceAppDir, "dist", "renderer"),
   officialArchivePath,
@@ -76,6 +79,7 @@ await rm(path.join(stagedApp, "Contents", "_CodeSignature"), { recursive: true, 
 await signAppBundleAdHoc(stagedApp);
 await run(SYSTEM_TOOLS.codesign, ["--verify", "--deep", "--strict", stagedApp]);
 await verifyReconstructedMacPackage({
+  target,
   officialApp: built.runtimeApp,
   reconstructedApp: stagedApp,
   sourceUnpackedRoot: unpackedRoot,

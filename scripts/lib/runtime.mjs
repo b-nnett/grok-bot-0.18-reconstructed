@@ -2,9 +2,13 @@ import { createHash } from "node:crypto";
 import { access, cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { extractAll } from "@electron/asar";
-import { cacheDir, cachedRuntimeApp, sourceAppDir, upstreamAsarSha256, upstreamVersion } from "./config.mjs";
+import { cacheDir, sourceAppDir, upstreamVersion } from "./config.mjs";
+import { resolveMacTarget } from "./mac-targets.mjs";
+import { machOCpuTypeName, parseMachO } from "./macos-shell-invariant.mjs";
 import { capture, run } from "./process.mjs";
 import { SYSTEM_TOOLS } from "./system-tools.mjs";
+
+const RUNTIME_MANIFEST_RELATIVE = path.join("Contents", "Resources", "app.asar.unpacked", "dist", "deps", "runtime-deps-manifest.json");
 
 async function exists(target) {
   try {
@@ -15,7 +19,11 @@ async function exists(target) {
   }
 }
 
-export async function validateRuntimeApp(appPath) {
+// A runtime is only acceptable if it is the pinned upstream version AND is
+// genuinely built for the requested architecture. Version and file presence
+// alone would let an arm64 runtime satisfy an Intel bootstrap (and vice versa),
+// which would silently produce a mixed-architecture package.
+export async function validateRuntimeApp(appPath, target = resolveMacTarget()) {
   const infoPlist = path.join(appPath, "Contents", "Info.plist");
   const executable = path.join(appPath, "Contents", "MacOS", "Grok Bot");
   const unpacked = path.join(appPath, "Contents", "Resources", "app.asar.unpacked");
@@ -26,32 +34,57 @@ export async function validateRuntimeApp(appPath) {
   if (!(await stat(executable)).isFile() || !(await stat(unpacked)).isDirectory()) {
     throw new Error(`Incomplete Grok Bot runtime at ${appPath}`);
   }
+
+  // The shell itself must be a thin Mach-O of the expected CPU type.
+  const shellBytes = await readFile(executable);
+  try {
+    parseMachO(shellBytes, { expectedCpuType: target.machOCpuType });
+  } catch (error) {
+    throw new Error(`Grok Bot runtime at ${appPath} is not a ${target.arch} build: ${error.message}`);
+  }
+
+  // The unpacked native dependency manifest must agree with the target too, so
+  // a runtime cannot carry native modules for a different architecture.
+  const manifestPath = path.join(appPath, RUNTIME_MANIFEST_RELATIVE);
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (error) {
+    throw new Error(`Grok Bot runtime at ${appPath} is missing a readable runtime-deps-manifest.json: ${error.message}`);
+  }
+  if (manifest.platform !== target.platform || manifest.arch !== target.arch) {
+    throw new Error(
+      `Grok Bot runtime at ${appPath} declares ${manifest.platform}/${manifest.arch}, expected ${target.platform}/${target.arch}`
+    );
+  }
   return appPath;
 }
 
-export async function resolveRuntimeApp() {
+export const describeMachOCpuType = machOCpuTypeName;
+
+export async function resolveRuntimeApp(target = resolveMacTarget()) {
   const configured = process.env.GROK_BOT_018_APP?.trim();
   if (configured) {
-    return await validateRuntimeApp(path.resolve(configured));
+    return await validateRuntimeApp(path.resolve(configured), target);
   }
-  if (await exists(cachedRuntimeApp)) {
-    return await validateRuntimeApp(cachedRuntimeApp);
+  if (await exists(target.cachedRuntimeApp)) {
+    return await validateRuntimeApp(target.cachedRuntimeApp, target);
   }
-  throw new Error("Missing 0.18.0 runtime. Run `npm run bootstrap` first.");
+  throw new Error(`Missing 0.18.0 ${target.arch} runtime. Run \`npm run bootstrap\` first.`);
 }
 
-export async function cacheRuntimeFromApp(source) {
-  const validated = await validateRuntimeApp(path.resolve(source));
-  const runtimeDir = path.dirname(cachedRuntimeApp);
-  await mkdir(runtimeDir, { recursive: true });
-  await rm(cachedRuntimeApp, { recursive: true, force: true });
-  await run(SYSTEM_TOOLS.ditto, [validated, cachedRuntimeApp]);
-  return await validateRuntimeApp(cachedRuntimeApp);
+export async function cacheRuntimeFromApp(source, target = resolveMacTarget()) {
+  const validated = await validateRuntimeApp(path.resolve(source), target);
+  await mkdir(path.dirname(target.cachedRuntimeApp), { recursive: true });
+  await rm(target.cachedRuntimeApp, { recursive: true, force: true });
+  await run(SYSTEM_TOOLS.ditto, [validated, target.cachedRuntimeApp]);
+  return await validateRuntimeApp(target.cachedRuntimeApp, target);
 }
 
 export async function hydrateSourcePayloadFromAsar(archive, {
   destination = sourceAppDir,
-  expectedSha256 = upstreamAsarSha256,
+  target = resolveMacTarget(),
+  expectedSha256 = target.asarSha256,
 } = {}) {
   const bytes = await readFile(archive);
   const actualSha256 = createHash("sha256").update(bytes).digest("hex");
@@ -87,8 +120,9 @@ export async function hydrateSourcePayloadFromAsar(archive, {
 }
 
 export async function hydrateSourcePayloadFromRuntime(runtimeApp, options = {}) {
-  const archive = path.join(await validateRuntimeApp(runtimeApp), "Contents", "Resources", "app.asar");
-  return hydrateSourcePayloadFromAsar(archive, options);
+  const target = options.target ?? resolveMacTarget();
+  const archive = path.join(await validateRuntimeApp(runtimeApp, target), "Contents", "Resources", "app.asar");
+  return hydrateSourcePayloadFromAsar(archive, { ...options, target });
 }
 
 export async function copyTree(source, destination) {
