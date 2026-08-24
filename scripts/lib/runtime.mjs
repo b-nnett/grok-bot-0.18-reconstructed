@@ -83,8 +83,10 @@ export async function cacheRuntimeFromApp(source, target = resolveMacTarget()) {
 
 export async function hydrateSourcePayloadFromAsar(archive, {
   destination = sourceAppDir,
-  target = resolveMacTarget(),
-  expectedSha256 = target.asarSha256,
+  target,
+  // Resolve a target only when no explicit hash was supplied. Callers that pass
+  // expectedSha256 (such as fixture-based tests) must not require a macOS host.
+  expectedSha256 = (target ?? resolveMacTarget()).asarSha256,
 } = {}) {
   const bytes = await readFile(archive);
   const actualSha256 = createHash("sha256").update(bytes).digest("hex");

@@ -109,8 +109,8 @@ test("runtime and download caches are architecture-isolated", () => {
   assert.ok(!intel.cachedRuntimeApp.startsWith(arm.cachedRuntimeApp));
 });
 
-test("target selection defaults to the host architecture and refuses cross-architecture native builds", () => {
-  assert.equal(resolveMacTarget().arch, process.arch);
+test("a non-host architecture is always refused for a native build", () => {
+  // Platform independent: this holds wherever the suite runs, including CI.
   const hostTarget = macTargetForArch(process.arch);
   assert.equal(assertNativeBuildHost(hostTarget), hostTarget);
   const otherArch = process.arch === "arm64" ? "x64" : "arm64";
@@ -118,6 +118,17 @@ test("target selection defaults to the host architecture and refuses cross-archi
     () => assertNativeBuildHost(macTargetForArch(otherArch)),
     /build host architecture must equal the target architecture/,
   );
+});
+
+test("target selection derives from the host and is refused off macOS", () => {
+  if (process.platform !== "darwin") {
+    // macOS packaging targets must not resolve at all on another platform.
+    assert.throws(() => resolveMacTarget(), /targets macOS only/);
+    return;
+  }
+  assert.equal(resolveMacTarget().arch, process.arch);
+  assert.equal(resolveMacTarget({ arch: "x64" }).arch, "x64");
+  assert.equal(resolveMacTarget({ arch: "arm64" }).arch, "arm64");
 });
 
 test("Mach-O parsing accepts each architecture only under its own expectation", () => {
@@ -272,11 +283,16 @@ test("Mach-O detection is content-based, not extension-based", async () => {
   }
 });
 
-test("an ASAR can never be produced for a non-host architecture", async () => {
+// Building an ASAR is a macOS-only operation and pulls in the full build
+// pipeline, so this stays scoped to macOS rather than loading that machinery on
+// a non-macOS CI runner.
+test("an ASAR can never be produced for a non-host architecture", { skip: process.platform !== "darwin" ? "macOS only" : false }, async () => {
   const previous = process.env.GROK_BOT_TARGET_ARCH;
   process.env.GROK_BOT_TARGET_ARCH = process.arch === "arm64" ? "x64" : "arm64";
   try {
     const builders = await import("../scripts/clean-build.mjs");
+    // Off macOS the target cannot resolve at all; on macOS the host-architecture
+    // assert is what refuses. Either way an ASAR must never be produced.
     // Both ASAR entry points must refuse before doing any work, so the override
     // cannot mislabel an archive's embedded provenance.
     for (const name of ["buildReconstructedAsar", "buildFidelityReconstructedAsar"]) {
