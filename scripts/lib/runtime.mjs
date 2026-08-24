@@ -3,7 +3,7 @@ import { access, cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises
 import path from "node:path";
 import { extractAll } from "@electron/asar";
 import { cacheDir, sourceAppDir, upstreamVersion } from "./config.mjs";
-import { resolveMacTarget } from "./mac-targets.mjs";
+import { assertCompleteTarget, resolveMacTarget } from "./mac-targets.mjs";
 import { machOCpuTypeName, parseMachO } from "./macos-shell-invariant.mjs";
 import { capture, run } from "./process.mjs";
 import { SYSTEM_TOOLS } from "./system-tools.mjs";
@@ -24,6 +24,7 @@ async function exists(target) {
 // alone would let an arm64 runtime satisfy an Intel bootstrap (and vice versa),
 // which would silently produce a mixed-architecture package.
 export async function validateRuntimeApp(appPath, target = resolveMacTarget()) {
+  assertCompleteTarget(target);
   const infoPlist = path.join(appPath, "Contents", "Info.plist");
   const executable = path.join(appPath, "Contents", "MacOS", "Grok Bot");
   const unpacked = path.join(appPath, "Contents", "Resources", "app.asar.unpacked");

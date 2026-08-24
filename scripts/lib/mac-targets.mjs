@@ -77,6 +77,22 @@ export function resolveMacTarget({ arch = process.env.GROK_BOT_TARGET_ARCH?.trim
   return macTargetForArch(arch);
 }
 
+// Shared contract check: every consumer that trusts a descriptor's identity
+// fields must reject a partial or hand-rolled object rather than compare
+// against undefined.
+const SHA256 = /^[0-9a-f]{64}$/;
+export function assertCompleteTarget(target, label = "macOS target descriptor") {
+  const invalid = target == null
+    || target.platform !== "darwin"
+    || !supportedMacArches.includes(target.arch)
+    || !Number.isInteger(target.machOCpuType)
+    || !SHA256.test(target.shellSha256 ?? "")
+    || !SHA256.test(target.asarSha256 ?? "")
+    || !SHA256.test(target.signatureExcludedMachOHash ?? "");
+  if (invalid) throw new TypeError(`A complete ${label} is required (see scripts/lib/mac-targets.mjs)`);
+  return target;
+}
+
 export function assertNativeBuildHost(target) {
   if (target.arch !== process.arch) {
     throw new Error(

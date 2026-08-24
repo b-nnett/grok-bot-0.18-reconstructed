@@ -4,28 +4,13 @@ import path from "node:path";
 
 import { extractFile, listPackage, statFile } from "@electron/asar";
 
+import { assertCompleteTarget } from "./mac-targets.mjs";
 import { inspectReconstructedMacShell } from "./macos-shell-invariant.mjs";
 
 // Every canonical identity below comes from the caller's resolved target
 // descriptor, so verification is always checked against the architecture that
 // is actually being built rather than a module-level default.
-// Validate every field the assertions below actually consume. A partial
-// descriptor must be refused outright rather than silently comparing against
-// undefined.
-const SHA256 = /^[0-9a-f]{64}$/;
-function requireTarget(target) {
-  const invalid = target == null
-    || target.platform !== "darwin"
-    || (target.arch !== "arm64" && target.arch !== "x64")
-    || !Number.isInteger(target.machOCpuType)
-    || !SHA256.test(target.shellSha256 ?? "")
-    || !SHA256.test(target.asarSha256 ?? "")
-    || !SHA256.test(target.signatureExcludedMachOHash ?? "");
-  if (invalid) {
-    throw new TypeError("A complete macOS target descriptor is required (see scripts/lib/mac-targets.mjs)");
-  }
-  return target;
-}
+const requireTarget = target => assertCompleteTarget(target);
 
 // Electron and daemon-native payloads are separate runtime domains. Both are
 // unpacked from the ASAR and must remain byte-identical to their staged trees;
