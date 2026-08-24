@@ -10,8 +10,8 @@ import {
   reconstructedName,
   repoRoot,
   sourceAppDir,
-  upstreamAsarSha256,
 } from "./lib/config.mjs";
+import { resolveMacTarget } from "./lib/mac-targets.mjs";
 import { prepareReconstructedElectronMainArtifactFallback } from "./lib/build-asar.mjs";
 import { resolvePackagedAppArtifacts } from "./lib/packaged-app.mjs";
 import { capture, run } from "./lib/process.mjs";
@@ -174,15 +174,49 @@ if (rendererComposition?.mode === "clean-source") {
   }
 } else if (rendererComposition?.mode === "checksum-pinned-artifact-runtime") {
   const acceptance = compositionAudit.rendererComposition?.artifactRuntimeAcceptance;
-  if (rendererProvenance.schemaVersion !== 1 || rendererProvenance.mode !== rendererComposition.mode || rendererProvenance.upstreamAppAsarSha256 !== upstreamAsarSha256) throw new Error("Packaged artifact renderer provenance has the wrong identity.");
+  if (rendererProvenance.schemaVersion !== 1 || rendererProvenance.mode !== rendererComposition.mode || rendererProvenance.upstreamAppAsarSha256 !== resolveMacTarget().asarSha256) throw new Error("Packaged artifact renderer provenance has the wrong identity.");
   if (acceptance?.verdict !== "verified" || acceptance.provenance !== rendererProvenancePath || acceptance.fileCount !== rendererProvenance.fileCount || acceptance.inventorySha256 !== rendererProvenance.inventorySha256) throw new Error("Packaged artifact renderer acceptance does not match its provenance.");
   if (!Array.isArray(rendererProvenance.files) || rendererProvenance.files.length !== rendererProvenance.fileCount) throw new Error("Packaged artifact renderer provenance has an invalid file inventory.");
+  // The default package applies a narrow settings transform to at most two
+  // shipped renderer chunks. dist/renderer-router-extension.json pins both the
+  // original and the patched identity of each. Honour that declared transform
+  // without relaxing anything else: every renderer byte must still equal a
+  // recorded hash, and each chunk's recorded original must still equal the
+  // pinned upstream provenance entry.
+  const routerChunks = new Map();
+  if (rendererListing.includes("dist/renderer-router-extension.json")) {
+    const extension = JSON.parse(extractFile(builtAsar, "dist/renderer-router-extension.json").toString("utf8"));
+    if (extension?.schemaVersion !== 1 || extension.mode !== "original-renderer-settings-extension" || !Array.isArray(extension.chunks) || extension.chunks.length < 1 || extension.chunks.length > 2) {
+      throw new Error("Packaged renderer router extension contract is invalid.");
+    }
+    for (const chunk of extension.chunks) {
+      const relative = typeof chunk?.path === "string" && chunk.path.startsWith("dist/renderer/") ? chunk.path.slice("dist/renderer/".length) : null;
+      if (relative == null || routerChunks.has(relative) || !["registry", "panel"].includes(chunk.role)
+        || !Number.isInteger(chunk.original?.bytes) || !/^[0-9a-f]{64}$/.test(chunk.original?.sha256)
+        || !Number.isInteger(chunk.patched?.bytes) || !/^[0-9a-f]{64}$/.test(chunk.patched?.sha256)
+        || chunk.original.sha256 === chunk.patched.sha256) {
+        throw new Error("Packaged renderer router extension chunk provenance is invalid.");
+      }
+      routerChunks.set(relative, chunk);
+    }
+  }
   const declaredPaths = new Set();
   for (const file of rendererProvenance.files) {
     if (typeof file.path !== "string" || declaredPaths.has(file.path)) throw new Error("Packaged artifact renderer provenance contains a missing or duplicate path.");
     declaredPaths.add(file.path);
     const bytes = extractFile(builtAsar, `dist/renderer/${file.path}`);
+    const chunk = routerChunks.get(file.path);
+    if (chunk != null) {
+      // A transformed chunk must have been derived from exactly this pinned file
+      // and must equal the recorded patched identity.
+      if (chunk.original.bytes !== file.bytes || chunk.original.sha256 !== file.sha256) throw new Error(`Packaged renderer router extension does not extend the pinned chunk: ${file.path}`);
+      if (bytes.byteLength !== chunk.patched.bytes || sha256(bytes) !== chunk.patched.sha256) throw new Error(`Packaged artifact renderer differs from its recorded patched identity: ${file.path}`);
+      continue;
+    }
     if (bytes.byteLength !== file.bytes || sha256(bytes) !== file.sha256) throw new Error(`Packaged artifact renderer differs from its checksum inventory: ${file.path}`);
+  }
+  for (const relative of routerChunks.keys()) {
+    if (!declaredPaths.has(relative)) throw new Error(`Packaged renderer router extension patches an undeclared chunk: ${relative}`);
   }
   const packagedPaths = rendererListing.filter(entry => entry.startsWith("dist/renderer/")).map(entry => entry.slice("dist/renderer/".length)).filter(Boolean);
   const undeclaredFiles = packagedPaths.filter(candidate => !declaredPaths.has(candidate) && ![...declaredPaths].some(file => file.startsWith(`${candidate}/`)));
