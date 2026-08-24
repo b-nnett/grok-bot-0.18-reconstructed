@@ -19,12 +19,25 @@ export async function validateRuntimeApp(appPath) {
   const infoPlist = path.join(appPath, "Contents", "Info.plist");
   const executable = path.join(appPath, "Contents", "MacOS", "Grok Bot");
   const unpacked = path.join(appPath, "Contents", "Resources", "app.asar.unpacked");
-  const version = await capture(SYSTEM_TOOLS.plutil, ["-extract", "CFBundleShortVersionString", "raw", infoPlist]);
-  if (version !== upstreamVersion) {
-    throw new Error(`Expected Grok Bot ${upstreamVersion}, got ${version} at ${appPath}`);
-  }
-  if (!(await stat(executable)).isFile() || !(await stat(unpacked)).isDirectory()) {
+  const asar = path.join(appPath, "Contents", "Resources", "app.asar");
+  if (!(await stat(executable)).isFile() || !(await stat(unpacked)).isDirectory() || !(await stat(asar)).isFile()) {
     throw new Error(`Incomplete Grok Bot runtime at ${appPath}`);
+  }
+  if (process.platform === "darwin") {
+    const version = await capture(SYSTEM_TOOLS.plutil, ["-extract", "CFBundleShortVersionString", "raw", infoPlist]);
+    if (version !== upstreamVersion) {
+      throw new Error(`Expected Grok Bot ${upstreamVersion}, got ${version} at ${appPath}`);
+    }
+  } else {
+    // Non-Darwin hosts (Linux): the DMG is extracted by 7z (see
+    // runtime-linux.mjs); `plutil` is unavailable, so identity is pinned by the
+    // upstream app.asar SHA-256 instead of the CFBundle version string. The
+    // macOS executable and unpacked tree are present from the extraction but are
+    // never executed on Linux; only the asar/unpacked JS + native sources are used.
+    const digest = createHash("sha256").update(await readFile(asar)).digest("hex");
+    if (digest !== upstreamAsarSha256) {
+      throw new Error(`Upstream app.asar checksum mismatch: expected ${upstreamAsarSha256}, got ${digest}`);
+    }
   }
   return appPath;
 }
