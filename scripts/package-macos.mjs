@@ -8,6 +8,7 @@ import {
 } from "./lib/config.mjs";
 import { buildFidelityReconstructedAsar } from "./clean-build.mjs";
 import { signAppBundleAdHoc } from "./lib/codesign.mjs";
+import { auditPackageArchitecture } from "./audit-package-architecture.mjs";
 import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
 import { verifyOfficialMacReference, verifyReconstructedMacPackage } from "./lib/macos-package-verification.mjs";
 import { run } from "./lib/process.mjs";
@@ -81,4 +82,20 @@ const verification = await verifyReconstructedMacPackage({
   target,
 });
 
+// Fail the build if any native component in the finished bundle is not built for
+// the target architecture. This runs on the signed output, so it audits exactly
+// what would ship.
+const architecture = await auditPackageArchitecture({ appPath: outputApp, target });
+if (architecture.missingRoots.length > 0) {
+  throw new Error(`Packaged application is missing required native roots: ${architecture.missingRoots.join(", ")}`);
+}
+if (architecture.emptyRoots.length > 0) {
+  throw new Error(`Packaged application has no native code in: ${architecture.emptyRoots.join(", ")}`);
+}
+if (architecture.failures.length > 0) {
+  const detail = architecture.failures.map(failure => `${failure.path}: ${failure.reason}`).join("; ");
+  throw new Error(`Packaged application contains non-${architecture.expectedCpuType} native components: ${detail}`);
+}
+
 console.log(`Packaged application: ${outputApp} (${target.platform}-${target.arch}, ${verification.runtime.nodeFileCount} native manifest entries, ${verification.runtime.runtimeFileCount} unpacked runtime files)`);
+console.log(`Architecture audit: ${architecture.machOCount} Mach-O components, all ${architecture.expectedCpuType}.`);

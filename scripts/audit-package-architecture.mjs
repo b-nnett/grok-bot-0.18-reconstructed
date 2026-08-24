@@ -27,15 +27,15 @@ const CPU_NAMES = new Map([
 
 const cpuName = cpuType => CPU_NAMES.get(cpuType >>> 0) ?? `0x${(cpuType >>> 0).toString(16)}`;
 
-// Roots that must be covered by the audit. Missing roots are reported so a
-// silently relocated payload cannot pass by simply not existing.
+// Every root that must exist AND must actually contain native code. Requiring a
+// non-zero count is what stops an emptied or relocated payload from passing.
 const REQUIRED_ROOTS = [
   "Contents/MacOS",
   "Contents/Frameworks",
   "Contents/Resources/app.asar.unpacked/dist/deps",
   "Contents/Resources/app.asar.unpacked/dist/native",
+  "Contents/Resources/app.asar.unpacked/dist/node-deps",
 ];
-const OPTIONAL_ROOTS = ["Contents/Resources/app.asar.unpacked/dist/node-deps"];
 
 async function readHead(file, length) {
   const handle = await open(file, "r");
@@ -76,13 +76,10 @@ export async function inspectMachO(file) {
   return null;
 }
 
+// Deliberately does not swallow readdir failures: an unreadable directory must
+// surface as an error, never as "nothing to audit here".
 async function* walk(root) {
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return;
-  }
+  const entries = await readdir(root, { withFileTypes: true });
   for (const entry of entries) {
     const target = path.join(root, entry.name);
     if (entry.isSymbolicLink()) continue; // frameworks alias Versions/Current
@@ -125,18 +122,22 @@ export async function auditPackageArchitecture({ appPath = outputApp, target = r
     }
   }
 
-  const missingRoots = [];
+  const coverage = {};
   for (const relative of REQUIRED_ROOTS) {
-    try {
-      if (!(await stat(path.join(appPath, relative))).isDirectory()) missingRoots.push(relative);
-    } catch {
-      missingRoots.push(relative);
-    }
+    coverage[relative] = machO.filter(record => record.path.startsWith(`${relative}/`)).length;
   }
 
-  const coverage = {};
-  for (const relative of [...REQUIRED_ROOTS, ...OPTIONAL_ROOTS]) {
-    coverage[relative] = machO.filter(record => record.path.startsWith(`${relative}/`)).length;
+  const missingRoots = [];
+  const emptyRoots = [];
+  for (const relative of REQUIRED_ROOTS) {
+    let present = false;
+    try {
+      present = (await stat(path.join(appPath, relative))).isDirectory();
+    } catch {
+      present = false;
+    }
+    if (!present) missingRoots.push(relative);
+    else if (coverage[relative] === 0) emptyRoots.push(relative);
   }
 
   return {
@@ -149,6 +150,7 @@ export async function auditPackageArchitecture({ appPath = outputApp, target = r
     nonNativeFileCount: skipped,
     coverage,
     missingRoots,
+    emptyRoots,
     machO: machO.sort((left, right) => left.path.localeCompare(right.path)),
     failures,
   };
@@ -160,6 +162,10 @@ if (import.meta.filename === process.argv[1]) {
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (report.missingRoots.length > 0) {
     console.error(`Architecture audit could not find required roots: ${report.missingRoots.join(", ")}`);
+    process.exit(1);
+  }
+  if (report.emptyRoots.length > 0) {
+    console.error(`Architecture audit found no native code in required roots: ${report.emptyRoots.join(", ")}`);
     process.exit(1);
   }
   if (report.failures.length > 0) {
