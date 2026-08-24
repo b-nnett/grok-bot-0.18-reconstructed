@@ -207,8 +207,14 @@ a per-file inventory of each `app.asar` — hashing packed entries from the arch
 body and unpacked entries from `app.asar.unpacked/` — and exits non-zero if the
 renderer is not byte-identical. It refuses to report on any shared entry for which
 either side lacks a hash of real bytes, so a file it could not open can never be
-counted as identical. Each report records `hashedSharedFileCount` alongside
-`sharedFileCount`, making the coverage of a run visible in its own output.
+counted as identical, and a short read is refused rather than hashed as zero fill.
+`hashedSharedFileCount` is incremented by the diff loop itself, one per pair of real
+hashes actually compared, so it can disagree with `sharedFileCount` and a run's
+coverage is visible in its own output. `pinnedArtifacts` records whether each side
+really is the pinned upstream release for its architecture; the tool exits non-zero
+rather than report a cross-architecture result for anything else. The renderer
+verdict also fails on any `dist/renderer/**` path present on one side only, so two
+renderers that share few filenames cannot pass on their intersection.
 
 Measured (681 arm64 entries = 145 packed + 536 unpacked; 679 x64 entries =
 145 packed + 534 unpacked; 676 shared paths, all 676 byte-compared):
@@ -235,8 +241,14 @@ Measured (681 arm64 entries = 145 packed + 536 unpacked; 679 x64 entries =
     that differ per build; after normalizing only that pattern all six hash
     identically, reported per record as `identicalAfterNormalizingBuildPaths`.
   - **28 are node-gyp build residue** shipped inside `dist/deps/**` (`build/Makefile`,
-    `build/config.gypi`, `build/Release/.deps/**/*.o.d` and similar), differing only
-    by CI environment paths.
+    `build/config.gypi`, `build/Release/.deps/**/*.o.d` and similar). 13 of the 28
+    hash identically once Buildkite paths are normalized and are reported
+    `identicalAfterNormalizingBuildPaths: true`. The remaining **15 differ in content,
+    not only in paths**, and the tool reports them as such: the two releases were
+    built in different environments, and `build/config.gypi` records a different
+    `protobufjs` override pin (`7.5.3` against `7.6.1`) alongside node-gyp and pnpm
+    toolchain paths. This is build-time residue - dependency files, makefiles and
+    generated configuration - not loadable code; no shipped executable is affected.
   - **2 are `dist/native/**` executables**, and their difference is *not*
     architectural — see below.
 

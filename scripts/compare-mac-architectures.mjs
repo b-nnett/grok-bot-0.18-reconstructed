@@ -43,11 +43,11 @@ function readAsarInventory(archive, unpackedRoot) {
   const fd = openSync(archive, "r");
   try {
     const head = Buffer.alloc(16);
-    readSync(fd, head, 0, 16, 0);
+    if (readSync(fd, head, 0, 16, 0) !== 16) throw new Error(`${archive} is too short to contain an ASAR header`);
     const base = 8 + head.readUInt32LE(4);
     const jsonLength = head.readUInt32LE(12);
     const raw = Buffer.alloc(jsonLength);
-    readSync(fd, raw, 0, jsonLength, 16);
+    if (readSync(fd, raw, 0, jsonLength, 16) !== jsonLength) throw new Error(`${archive} has a truncated ASAR header table`);
     const inventory = new Map();
     const unreadable = [];
     (function walk(node, prefix) {
@@ -77,7 +77,14 @@ function readAsarInventory(archive, unpackedRoot) {
           continue;
         }
         const buffer = Buffer.alloc(entry.size);
-        readSync(fd, buffer, 0, entry.size, base + Number(entry.offset));
+        // readSync returns what it actually got. Ignoring it would hash the
+        // zero fill of a short read as though it were the file's content, and
+        // two same-size truncated entries would then compare identical.
+        const read = readSync(fd, buffer, 0, entry.size, base + Number(entry.offset));
+        if (read !== entry.size) {
+          unreadable.push(`${relative} (packed entry read ${read} of ${entry.size} bytes)`);
+          continue;
+        }
         inventory.set(relative, { bytes: entry.size, sha256: sha256(buffer), buffer, unpacked: false });
       }
     })(JSON.parse(raw.toString("utf8")), "");
@@ -138,6 +145,7 @@ export async function compareMacArchitectures({ apps } = {}) {
   const shared = [...leftFiles.keys()].filter(key => rightFiles.has(key)).sort();
 
   const differing = [];
+  let hashedSharedFileCount = 0;
   for (const relative of shared) {
     const a = leftFiles.get(relative);
     const b = rightFiles.get(relative);
@@ -146,6 +154,7 @@ export async function compareMacArchitectures({ apps } = {}) {
     if (!SHA256_HEX.test(a.sha256 ?? "") || !SHA256_HEX.test(b.sha256 ?? "")) {
       throw new Error(`Refusing to report on "${relative}": one or both sides carry no hash of real bytes.`);
     }
+    hashedSharedFileCount += 1;
     if (a.sha256 === b.sha256) continue;
     const record = {
       path: relative,
@@ -161,13 +170,23 @@ export async function compareMacArchitectures({ apps } = {}) {
     differing.push(record);
   }
 
-  const rendererShared = shared.filter(relative => relative.startsWith("dist/renderer/"));
-  const rendererDiffering = differing.filter(record => record.path.startsWith("dist/renderer/"));
+  const isRenderer = relative => relative.startsWith("dist/renderer/");
+  const rendererShared = shared.filter(isRenderer);
+  const rendererDiffering = differing.filter(record => isRenderer(record.path));
+  // A renderer file present on one side only is a difference between the two
+  // renderers. Judging byte-identity on the intersection alone would report
+  // success for two renderers that share almost no filenames at all - exactly
+  // what per-architecture chunk names would produce.
+  const rendererOnlyOneSide = [...leftOnly, ...rightOnly].filter(isRenderer).sort();
 
   return {
     // 2: unpacked entries are hashed from app.asar.unpacked/ instead of being
     // recorded with a null hash that compared equal to the other side's null.
-    schemaVersion: 2,
+    // 3: hashedSharedFileCount is counted by the diff loop rather than restated
+    // from shared.length; the renderer verdict also fails on files present on
+    // one side only; pinnedArtifacts records whether each side really is the
+    // pinned upstream release for its architecture.
+    schemaVersion: 3,
     architectures: Object.fromEntries(supportedMacArches.map(arch => [arch, {
       app: inventories[arch].app,
       asarSha256: inventories[arch].asarSha256,
@@ -176,10 +195,13 @@ export async function compareMacArchitectures({ apps } = {}) {
       unpackedEntryCount: [...inventories[arch].files.values()].filter(entry => entry.unpacked).length,
     }])),
     asarIdentical: inventories[left].asarSha256 === inventories[right].asarSha256,
+    pinnedArtifacts: Object.fromEntries(supportedMacArches.map(arch => [arch, inventories[arch].asarSha256 === macTargetForArch(arch).asarSha256])),
     sharedFileCount: shared.length,
-    // Every shared entry reaches the diff loop with a hash of real bytes, so
-    // this is the whole shared inventory, not the subset that was readable.
-    hashedSharedFileCount: shared.length,
+    // Counted by the diff loop itself, one increment per pair of real hashes
+    // actually compared. Deriving it from shared.length would make it a restatement
+    // of the same expression and it could never disagree, which is the whole
+    // point of publishing it next to sharedFileCount.
+    hashedSharedFileCount,
     [`${left}Only`]: leftOnly,
     [`${right}Only`]: rightOnly,
     differing,
@@ -187,7 +209,9 @@ export async function compareMacArchitectures({ apps } = {}) {
     renderer: {
       sharedFileCount: rendererShared.length,
       differingFileCount: rendererDiffering.length,
-      byteIdentical: rendererShared.length > 0 && rendererDiffering.length === 0,
+      onlyOneSideCount: rendererOnlyOneSide.length,
+      onlyOneSide: rendererOnlyOneSide,
+      byteIdentical: rendererShared.length > 0 && rendererDiffering.length === 0 && rendererOnlyOneSide.length === 0,
     },
   };
 }
@@ -200,6 +224,18 @@ if (import.meta.filename === process.argv[1]) {
     for (const arch of supportedMacArches) apps[arch] = await resolveApp(arch, readArgument(argv, `--${arch}`), mounts);
     const report = await compareMacArchitectures({ apps });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    // Without this the tool will happily compare a reconstruction with itself,
+    // or the same app passed twice, and still print "byte-identical across
+    // architectures". A cross-architecture claim is only meaningful about the
+    // two pinned upstream artifacts.
+    const unpinned = supportedMacArches.filter(arch => !report.pinnedArtifacts[arch]);
+    if (unpinned.length > 0) {
+      for (const arch of unpinned) {
+        console.error(`The app supplied for ${arch} has app.asar ${report.architectures[arch].asarSha256}, not the pinned upstream ${macTargetForArch(arch).asarSha256}.`);
+      }
+      console.error("Refusing to report a cross-architecture result for artifacts that are not the pinned upstream releases.");
+      process.exit(1);
+    }
     if (!report.renderer.byteIdentical) {
       console.error(`Renderer is NOT byte-identical across architectures: ${report.renderer.differingFileCount} file(s) differ.`);
       console.error("Sharing one renderer provenance between targets is only valid while this holds.");

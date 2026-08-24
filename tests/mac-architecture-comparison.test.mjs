@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -73,8 +73,11 @@ test("an unpacked entry that differs between architectures is reported as differ
   assert.equal(record.identicalAfterNormalizingBuildPaths, false);
   assert.equal(report.onlyBuildPathDifferences, false);
 
-  // Every shared entry carries a hash of real bytes, packed or not.
-  assert.equal(report.hashedSharedFileCount, report.sharedFileCount);
+  // Every shared entry carries a hash of real bytes, packed or not. Asserted
+  // against a literal: comparing the field to sharedFileCount would compare the
+  // count to itself and could not fail.
+  assert.equal(report.sharedFileCount, 4);
+  assert.equal(report.hashedSharedFileCount, 4);
   assert.equal(report.architectures.arm64.unpackedEntryCount, 1);
   assert.equal(report.architectures.arm64.packedEntryCount, 3);
 });
@@ -105,4 +108,46 @@ test("a missing unpacked file is an error, never a silent pass", async t => {
     assert.match(error.message, /example\.node/);
     return true;
   });
+});
+
+test("a renderer file present on one side only is not byte-identical", async t => {
+  // The defect this guards: the renderer verdict was computed from the
+  // intersection alone, so two renderers sharing almost no filenames - which is
+  // exactly what per-architecture chunk names would produce - reported success.
+  const { apps } = await compareBuilds(t, {
+    arm64Files: {
+      ...baselineFiles({ nativeBytes: "shared native payload\n" }),
+      "dist/renderer/index-AAAA.js": "arm64 chunk\n",
+    },
+    x64Files: {
+      ...baselineFiles({ nativeBytes: "shared native payload\n" }),
+      "dist/renderer/index-BBBB.js": "x64 chunk\n",
+    },
+  });
+  const report = await compareMacArchitectures({ apps });
+
+  assert.equal(report.renderer.differingFileCount, 0);
+  assert.equal(report.renderer.onlyOneSideCount, 2);
+  assert.deepEqual(report.renderer.onlyOneSide, ["dist/renderer/index-AAAA.js", "dist/renderer/index-BBBB.js"]);
+  assert.equal(report.renderer.byteIdentical, false);
+});
+
+test("a truncated archive is refused instead of hashing its zero fill", async t => {
+  // The defect this guards: readSync's return value was discarded, so a short
+  // read hashed the buffer's zero fill as though it were the file's content and
+  // two same-size truncated entries compared identical.
+  const files = baselineFiles({ nativeBytes: "shared native payload\n" });
+  const { apps } = await compareBuilds(t, {
+    arm64Files: files,
+    x64Files: files,
+    mutate: async built => {
+      for (const arch of ["arm64", "x64"]) {
+        const archive = path.join(built[arch], "Contents", "Resources", "app.asar");
+        const bytes = await readFile(archive);
+        await writeFile(archive, bytes.subarray(0, Math.min(bytes.length, 512)));
+      }
+    },
+  });
+
+  await assert.rejects(compareMacArchitectures({ apps }), /could not be read|truncated|too short/);
 });
