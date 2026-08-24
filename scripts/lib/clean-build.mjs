@@ -20,6 +20,7 @@ import {
 import { packStagedAppWithIntegrity, verifyStagedPackageIntegrity } from "./asar-integrity.mjs";
 import { officialMacReleaseAsarHash } from "./macos-shell-invariant.mjs";
 import { stageNodeTreeSitterRuntime } from "../build-tree-sitter-node.mjs";
+import { macosArchitecture } from "./macos-target.mjs";
 import { run } from "./process.mjs";
 
 export { packStagedAppWithIntegrity, verifyStagedPackageIntegrity } from "./asar-integrity.mjs";
@@ -196,7 +197,7 @@ export function packagedArtifactFallbacks(composition = runtimeComposition) {
     .map(({ sourceBundle }) => sourceBundle);
 }
 
-async function buildRuntimeDistribution({ outputRoot, composition, rendererMode }) {
+async function buildRuntimeDistribution({ outputRoot, composition, rendererMode, targetArch }) {
   await rm(outputRoot, { recursive: true, force: true });
   await mkdir(outputRoot, { recursive: true });
   for (const [entry, output] of sourceLibraries) await bundleSource(entry, path.join(outputRoot, output));
@@ -214,7 +215,7 @@ async function buildRuntimeDistribution({ outputRoot, composition, rendererMode 
     path.join(outputRoot, "dist/box-exec-daemon/main.cjs"),
   ], { cwd: repoRoot });
   await bundleVirtual("local-exec-daemon", localExecDaemonEntry, path.join(outputRoot, "dist/local-exec-daemon/main.cjs"));
-  await stageNodeTreeSitterRuntime(outputRoot);
+  await stageNodeTreeSitterRuntime(outputRoot, { targetArch: targetArch === "x64" ? "x64" : undefined });
   await bundleVirtual("node-agent-coordinator", coordinatorEntry, path.join(outputRoot, "dist/node-agent-coordinator/main.cjs"));
   let renderer;
   if (rendererMode === "clean-source") {
@@ -254,11 +255,16 @@ async function buildRuntimeDistribution({ outputRoot, composition, rendererMode 
 }
 
 export async function buildCleanDistribution({ outputRoot = cleanBuildDir } = {}) {
-  return buildRuntimeDistribution({ outputRoot, composition: runtimeComposition, rendererMode: "clean-source" });
+  return buildRuntimeDistribution({ outputRoot, composition: runtimeComposition, rendererMode: "clean-source", targetArch: macosArchitecture });
 }
 
 export async function buildFidelityDistribution({ outputRoot = fidelityCleanBuildDir } = {}) {
-  return buildRuntimeDistribution({ outputRoot, composition: fidelityRuntimeComposition, rendererMode: "checksum-pinned-artifact-runtime" });
+  return buildRuntimeDistribution({
+    outputRoot,
+    composition: fidelityRuntimeComposition,
+    rendererMode: "checksum-pinned-artifact-runtime",
+    targetArch: macosArchitecture,
+  });
 }
 
 export async function overlayCleanDistribution(outputRoot, { stageRoot = stagedAppDir, composition = runtimeComposition } = {}) {

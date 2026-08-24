@@ -19,6 +19,8 @@ import {
 import type { SandWindowPlacement, WindowStatePersistenceWindow } from "./window-state-persistence.js";
 import { createElectronMainProductionComposition, type ElectronMainProductionBindings } from "./main-production-services.js";
 
+const BAKED_MACOS_X64_CLIENT_VERSION = "1.3.0";
+
 export interface PreventableEvent {
   preventDefault(): void;
 }
@@ -216,7 +218,10 @@ export function configureDesktopEnvironment(input: {
   else if (!input.isPackaged) input.env.SAND_ATTACH_PROD_BOX = "0";
   input.env.SAND_PACKAGED = input.isAttachProdBox || input.isPackaged ? "1" : "0";
   input.env.SAND_LAB = input.isLabBuild ? "1" : "0";
-  if (input.appVersion != null) input.env.SAND_CLIENT_APP_VERSION = input.appVersion;
+  const clientVersionOverride = input.env.SAND_CLIENT_VERSION_OVERRIDE?.trim();
+  if (clientVersionOverride != null && clientVersionOverride.length > 0) input.env.SAND_CLIENT_APP_VERSION = clientVersionOverride;
+  else if (process.platform === "darwin" && process.arch === "x64") input.env.SAND_CLIENT_APP_VERSION = BAKED_MACOS_X64_CLIENT_VERSION;
+  else if (input.appVersion != null) input.env.SAND_CLIENT_APP_VERSION = input.appVersion;
 }
 
 export function isSameDocumentNavigation(target: string, current: string): boolean {

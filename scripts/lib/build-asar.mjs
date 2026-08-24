@@ -11,6 +11,8 @@ import {
 } from "./config.mjs";
 import { packStagedAppWithIntegrity } from "./asar-integrity.mjs";
 import { resolveRuntimeApp } from "./runtime.mjs";
+import { macosArchitecture } from "./macos-target.mjs";
+import { prepareMacosNativeRuntime } from "./macos-native-runtime.mjs";
 
 export const reconstructedUpdaterGuard = [
   "// Reconstructed-build guard: do not consume official update or telemetry services.",
@@ -160,6 +162,7 @@ export async function buildAsar({
     await cp(source, destination, { recursive: true, dereference: false, preserveTimestamps: true });
   }
   await stageElectronRuntimeDependencyResolution(path.join(stageRoot, "dist", "deps"));
+  await prepareMacosNativeRuntime({ stageRoot, targetArch: macosArchitecture });
 
   const mainBundle = path.join(stageRoot, "dist", "electron-main", "main.cjs");
   let mainSource = await readFile(mainBundle, "utf8");

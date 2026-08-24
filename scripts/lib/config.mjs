@@ -1,5 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { macosArchitecture } from "./macos-target.mjs";
 
 const thisDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -9,6 +10,12 @@ export const cacheDir = path.join(repoRoot, ".cache");
 export const cachedRuntimeApp = path.join(cacheDir, "runtime", "Grok Bot.app");
 export const cachedDmg = path.join(cacheDir, "downloads", "Grok_Bot_0.18.0.dmg");
 export const archivedDmg = path.join(repoRoot, "research-archives", "original", "0.18.0", "macos-arm64", "Grok_Bot_0.18.0.dmg");
+export const electronRuntimeVersion = "42.1.0";
+export const electronRuntimeCacheDir = path.join(cacheDir, "electron", "darwin-x64");
+export const cachedElectronX64Zip = path.join(electronRuntimeCacheDir, `electron-v${electronRuntimeVersion}-darwin-x64.zip`);
+export const cachedElectronX64App = path.join(electronRuntimeCacheDir, "Electron.app");
+export const electronRuntimeX64Url = `https://github.com/electron/electron/releases/download/v${electronRuntimeVersion}/electron-v${electronRuntimeVersion}-darwin-x64.zip`;
+export const electronRuntimeX64Sha256 = "63b938cbe6696f67f172d8f7cb6c31a58c38853d03d33f047fcba8c628cc700f";
 export const buildDir = path.join(repoRoot, ".build");
 export const stagedAppDir = path.join(buildDir, "app");
 export const builtAsar = path.join(buildDir, "app.asar");
@@ -24,7 +31,9 @@ export const outputDir = path.join(repoRoot, "dist");
 const configuredOutputName = process.env.GROK_BOT_OUTPUT_APP_NAME?.trim();
 export const outputApp = path.join(
   outputDir,
-  configuredOutputName ? path.basename(configuredOutputName) : "Grok Bot 0.18 Reconstructed.app"
+  configuredOutputName
+    ? path.basename(configuredOutputName)
+    : macosArchitecture === "x64" ? "Grok Bot 0.18 Reconstructed x64.app" : "Grok Bot 0.18 Reconstructed.app"
 );
 export const fidelityOutputApp = path.join(outputDir, "Grok Bot 0.18 Fidelity.app");
 export const fidelityOutputAppForAsarHash = asarHash => {

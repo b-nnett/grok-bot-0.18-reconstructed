@@ -10,6 +10,8 @@ import {
   officialMacReleaseAsarHash,
   officialMacReleaseShellHash,
 } from "./macos-shell-invariant.mjs";
+import { macosMachOArchitecture } from "./electron-macos-runtime.mjs";
+import { macosArchitecture, macosShellExecutableName } from "./macos-target.mjs";
 
 // Electron and daemon-native payloads are separate runtime domains. Both are
 // unpacked from the ASAR and must remain byte-identical to their staged trees;
@@ -290,7 +292,7 @@ export async function verifyOfficialMacReference({ runtimeApp } = {}) {
   return { shellPath, asarPath, shellHash, asarHash };
 }
 
-export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, platform = "darwin", arch = "arm64" } = {}) {
+export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, platform = "darwin", arch = macosArchitecture } = {}) {
   if (typeof sourceUnpackedRoot !== "string" || typeof packagedUnpackedRoot !== "string") {
     throw new TypeError("Explicit sourceUnpackedRoot and packagedUnpackedRoot paths are required");
   }
@@ -334,12 +336,18 @@ export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packag
   return { platform, arch, nodeFileCount: manifest.nodeFiles.length, runtimeFileCount: source.size, manifestSha256: sha256(sourceManifestBytes) };
 }
 
-export async function verifyReconstructedMacPackage({ officialApp, reconstructedApp, sourceUnpackedRoot, packagedUnpackedRoot } = {}) {
+export async function verifyReconstructedMacPackage({
+  officialApp,
+  reconstructedApp,
+  sourceUnpackedRoot,
+  packagedUnpackedRoot,
+  architecture = macosArchitecture,
+} = {}) {
   if ([officialApp, reconstructedApp, sourceUnpackedRoot, packagedUnpackedRoot].some(value => typeof value !== "string" || value.length === 0)) {
     throw new TypeError("Explicit officialApp, reconstructedApp, sourceUnpackedRoot, and packagedUnpackedRoot paths are required");
   }
   const officialShellPath = path.join(officialApp, "Contents", "MacOS", "Grok Bot");
-  const reconstructedShellPath = path.join(reconstructedApp, "Contents", "MacOS", "Grok Bot");
+  const reconstructedShellPath = path.join(reconstructedApp, "Contents", "MacOS", macosShellExecutableName(architecture));
   const officialAsarPath = path.join(officialApp, "Contents", "Resources", "app.asar");
   const reconstructedAsarPath = path.join(reconstructedApp, "Contents", "Resources", "app.asar");
   const [officialShell, reconstructedShell, officialAsar, reconstructedAsar] = await Promise.all([
@@ -348,14 +356,26 @@ export async function verifyReconstructedMacPackage({ officialApp, reconstructed
     readFile(officialAsarPath),
     readFile(reconstructedAsarPath),
   ]);
-  const invariant = inspectReconstructedMacShell(officialShell, reconstructedShell);
-  if (invariant.officialHash !== officialMacReleaseShellHash) throw new Error("Reconstructed verification received a non-canonical official shell reference");
-  if (invariant.officialNormalizedHash !== expectedSignatureExcludedMachOHash || invariant.reconstructedNormalizedHash !== expectedSignatureExcludedMachOHash || !invariant.structuralMatch) {
-    throw new Error("Reconstructed Mac shell failed the signature-excluded Electron structural invariant");
+  const invariant = architecture === "x64"
+    ? {
+      mode: "targeted-electron-runtime",
+      architecture: macosMachOArchitecture(reconstructedShell),
+      reconstructedHash: sha256(reconstructedShell),
+    }
+    : inspectReconstructedMacShell(officialShell, reconstructedShell);
+  if (architecture === "x64") {
+    if (invariant.architecture !== "x64" && invariant.architecture !== "universal") {
+      throw new Error(`Reconstructed Mac shell is not x64: ${invariant.architecture}`);
+    }
+  } else {
+    if (invariant.officialHash !== officialMacReleaseShellHash) throw new Error("Reconstructed verification received a non-canonical official shell reference");
+    if (invariant.officialNormalizedHash !== expectedSignatureExcludedMachOHash || invariant.reconstructedNormalizedHash !== expectedSignatureExcludedMachOHash || !invariant.structuralMatch) {
+      throw new Error("Reconstructed Mac shell failed the signature-excluded Electron structural invariant");
+    }
+    if (invariant.reconstructedHash === officialMacReleaseShellHash) throw new Error("Reconstructed package must not copy the official signed shell");
   }
-  if (invariant.reconstructedHash === officialMacReleaseShellHash) throw new Error("Reconstructed package must not copy the official signed shell");
   if (sha256(officialAsar) !== officialMacReleaseAsarHash) throw new Error("Reconstructed verification received a non-canonical official app.asar reference");
   if (sha256(reconstructedAsar) === officialMacReleaseAsarHash) throw new Error("Reconstructed package must not copy the official app.asar");
-  const runtime = await verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot });
+  const runtime = await verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, arch: architecture });
   return { invariant, reconstructedAsarHash: sha256(reconstructedAsar), runtime };
 }

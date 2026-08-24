@@ -7,17 +7,19 @@ import { repoRoot } from "./lib/config.mjs";
 const packages = ["tree-sitter", "tree-sitter-bash"];
 const dependencies = ["node-addon-api", "node-gyp-build"];
 
-function nodeRuntimeCacheRoot() {
-  return path.join(repoRoot, ".cache", "tree-sitter-node", process.versions.modules, `${process.platform}-${process.arch}`);
+function nodeRuntimeCacheRoot(targetArch = process.arch) {
+  return path.join(repoRoot, ".cache", "tree-sitter-node", process.versions.modules, `${process.platform}-${targetArch}`);
 }
 
-function runNodeGyp(target) {
+function runNodeGyp(target, targetArch) {
   const command = process.platform === "win32"
     ? path.join(repoRoot, "node_modules", ".bin", "node-gyp.cmd")
     : path.join(repoRoot, "node_modules", ".bin", "node-gyp");
   const environment = { ...process.env };
   for (const key of ["npm_config_runtime", "npm_config_target", "npm_config_disturl", "npm_config_nodedir"]) delete environment[key];
   environment.npm_config_build_from_source = "true";
+  environment.npm_config_arch = targetArch;
+  environment.npm_config_target_arch = targetArch;
   return new Promise((resolve, reject) => {
     const child = spawn(command, ["rebuild", "--directory", target, "--release"], {
       cwd: repoRoot,
@@ -40,8 +42,8 @@ async function hasNodeRuntimeBinaries(root) {
   return true;
 }
 
-export async function ensureNodeTreeSitterRuntime() {
-  const cacheRoot = nodeRuntimeCacheRoot();
+export async function ensureNodeTreeSitterRuntime({ targetArch = process.arch } = {}) {
+  const cacheRoot = nodeRuntimeCacheRoot(targetArch);
   if (await hasNodeRuntimeBinaries(cacheRoot)) return cacheRoot;
 
   const temporaryRoot = await mkdtemp(path.join(repoRoot, ".tmp-tree-sitter-node-"));
@@ -55,7 +57,7 @@ export async function ensureNodeTreeSitterRuntime() {
         { recursive: true, dereference: true },
       );
     }
-    for (const packageName of packages) await runNodeGyp(path.join(packageRoot, packageName));
+    for (const packageName of packages) await runNodeGyp(path.join(packageRoot, packageName), targetArch);
     await rm(cacheRoot, { recursive: true, force: true });
     await mkdir(path.dirname(cacheRoot), { recursive: true });
     await cp(packageRoot, cacheRoot, { recursive: true, dereference: true });
@@ -65,8 +67,8 @@ export async function ensureNodeTreeSitterRuntime() {
   }
 }
 
-export async function stageNodeTreeSitterRuntime(outputRoot) {
-  const cacheRoot = await ensureNodeTreeSitterRuntime();
+export async function stageNodeTreeSitterRuntime(outputRoot, { targetArch = process.arch } = {}) {
+  const cacheRoot = await ensureNodeTreeSitterRuntime({ targetArch });
   const destination = path.join(outputRoot, "dist", "node-deps");
   await rm(destination, { recursive: true, force: true });
   await mkdir(path.dirname(destination), { recursive: true });

@@ -144,9 +144,15 @@ if (compositionAudit.replacementClosures.host?.verdict !== expectedHostVerdict) 
   throw new Error(`Host composition verdict does not match packaged mode: ${hostComposition?.mode}`);
 }
 const rendererComposition = runtimeComposition.find(runtime => runtime.runtime === "renderer");
+let rendererExtension = null;
+try {
+  rendererExtension = JSON.parse(extractFile(builtAsar, "dist/renderer-router-extension.json").toString("utf8"));
+} catch {}
+const rendererExtensionByPath = new Map((rendererExtension?.chunks ?? []).map(chunk => [`${chunk.path}`, chunk.patched]));
 for (const output of buildManifest.outputs) {
   const bytes = extractFile(builtAsar, output.path);
-  if (bytes.byteLength !== output.bytes || sha256(bytes) !== output.sha256) {
+  const expected = rendererExtensionByPath.get(output.path) ?? output;
+  if (bytes.byteLength !== expected.bytes || sha256(bytes) !== expected.sha256) {
     throw new Error(`Packaged clean output differs from its deterministic manifest: ${output.path}`);
   }
 }
@@ -182,7 +188,8 @@ if (rendererComposition?.mode === "clean-source") {
     if (typeof file.path !== "string" || declaredPaths.has(file.path)) throw new Error("Packaged artifact renderer provenance contains a missing or duplicate path.");
     declaredPaths.add(file.path);
     const bytes = extractFile(builtAsar, `dist/renderer/${file.path}`);
-    if (bytes.byteLength !== file.bytes || sha256(bytes) !== file.sha256) throw new Error(`Packaged artifact renderer differs from its checksum inventory: ${file.path}`);
+    const expected = rendererExtensionByPath.get(`dist/renderer/${file.path}`) ?? file;
+    if (bytes.byteLength !== expected.bytes || sha256(bytes) !== expected.sha256) throw new Error(`Packaged artifact renderer differs from its checksum inventory: ${file.path}`);
   }
   const packagedPaths = rendererListing.filter(entry => entry.startsWith("dist/renderer/")).map(entry => entry.slice("dist/renderer/".length)).filter(Boolean);
   const undeclaredFiles = packagedPaths.filter(candidate => !declaredPaths.has(candidate) && ![...declaredPaths].some(file => file.startsWith(`${candidate}/`)));

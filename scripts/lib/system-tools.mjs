@@ -6,5 +6,6 @@ export const SYSTEM_TOOLS = Object.freeze({
   ditto: "/usr/bin/ditto",
   hdiutil: "/usr/bin/hdiutil",
   plutil: "/usr/bin/plutil",
+  tar: "/usr/bin/tar",
   xattr: "/usr/bin/xattr",
 });

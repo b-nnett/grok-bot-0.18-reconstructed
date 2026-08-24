@@ -8,16 +8,27 @@ import { extractFile } from "@electron/asar";
 
 import { buildFidelityReconstructedAsar } from "./clean-build.mjs";
 import { signAppBundleAdHoc } from "./lib/codesign.mjs";
+import { ensureElectronX64Runtime } from "./lib/electron-macos-runtime.mjs";
 import { outputDir, repoRoot, sourceAppDir } from "./lib/config.mjs";
+import { macosArchitecture, macosShellExecutableName } from "./lib/macos-target.mjs";
 import {
   verifyChecksumPinnedRendererPackage,
   verifyOfficialMacReference,
   verifyReconstructedMacPackage,
 } from "./lib/macos-package-verification.mjs";
-import { run } from "./lib/process.mjs";
+import { capture, run } from "./lib/process.mjs";
 import { SYSTEM_TOOLS } from "./lib/system-tools.mjs";
 
 if (process.platform !== "darwin") throw new Error("The fidelity diagnostic app can only be packaged on macOS");
+
+async function removePlistKeyIfPresent(key, infoPlist) {
+  try {
+    await capture(SYSTEM_TOOLS.plutil, ["-extract", key, "xml1", "-o", "-", infoPlist]);
+  } catch {
+    return;
+  }
+  await run(SYSTEM_TOOLS.plutil, ["-remove", key, infoPlist]);
+}
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const diagnosticRoot = path.join(repoRoot, ".build", "diagnostic-fidelity");
@@ -41,6 +52,7 @@ const built = await buildFidelityReconstructedAsar({
   cleanOutputRoot,
 });
 await verifyOfficialMacReference({ runtimeApp: built.runtimeApp });
+const packageRuntimeApp = macosArchitecture === "x64" ? await ensureElectronX64Runtime() : built.runtimeApp;
 const officialArchivePath = path.join(built.runtimeApp, "Contents", "Resources", "app.asar");
 const renderer = await verifyChecksumPinnedRendererPackage({
   archivePath,
@@ -57,7 +69,7 @@ if (existsSync(stagedApp) || existsSync(installedApp)) {
 }
 
 await mkdir(outputDir, { recursive: true });
-await run(SYSTEM_TOOLS.ditto, [built.runtimeApp, stagedApp]);
+await run(SYSTEM_TOOLS.ditto, [packageRuntimeApp, stagedApp]);
 await run(SYSTEM_TOOLS.xattr, ["-cr", stagedApp]);
 const resources = path.join(stagedApp, "Contents", "Resources");
 const packagedAsar = path.join(resources, "app.asar");
@@ -68,10 +80,11 @@ await cp(archivePath, packagedAsar);
 await cp(unpackedRoot, packagedUnpacked, { recursive: true, dereference: false, preserveTimestamps: true });
 
 const infoPlist = path.join(stagedApp, "Contents", "Info.plist");
-await run(SYSTEM_TOOLS.plutil, ["-remove", "ElectronAsarIntegrity", infoPlist]);
+await removePlistKeyIfPresent("ElectronAsarIntegrity", infoPlist);
 await run(SYSTEM_TOOLS.plutil, ["-replace", "CFBundleIdentifier", "-string", `com.anysphere.sand.reconstructed.fidelity.diagnostic.build${shortHash}`, infoPlist]);
 await run(SYSTEM_TOOLS.plutil, ["-replace", "CFBundleDisplayName", "-string", `Grok Bot 0.18 Fidelity Diagnostic-${shortHash}`, infoPlist]);
-await run(SYSTEM_TOOLS.plutil, ["-remove", "CFBundleURLTypes", infoPlist]);
+await removePlistKeyIfPresent("CFBundleURLTypes", infoPlist);
+await run(SYSTEM_TOOLS.plutil, ["-insert", "CFBundleURLTypes", "-xml", "<array><dict><key>CFBundleTypeRole</key><string>Viewer</string><key>CFBundleURLName</key><string>Grok Bot reconstructed auth callback</string><key>CFBundleURLSchemes</key><array><string>sand</string></array></dict></array>", infoPlist]);
 await rm(path.join(stagedApp, "Contents", "_CodeSignature"), { recursive: true, force: true });
 await signAppBundleAdHoc(stagedApp);
 await run(SYSTEM_TOOLS.codesign, ["--verify", "--deep", "--strict", stagedApp]);
@@ -80,6 +93,7 @@ await verifyReconstructedMacPackage({
   reconstructedApp: stagedApp,
   sourceUnpackedRoot: unpackedRoot,
   packagedUnpackedRoot: packagedUnpacked,
+  architecture: macosArchitecture,
 });
 if (sha256(await readFile(packagedAsar)) !== asarSha256) throw new Error("Diagnostic packaged ASAR drifted");
 
@@ -97,7 +111,7 @@ const hashFor = relative => {
   if (declared?.sha256 !== digest || declared.bytes !== bytes.length) throw new Error(`Diagnostic runtime identity drifted: ${relative}`);
   return { path: relative, bytes: bytes.length, sha256: digest };
 };
-const executablePath = path.join(installedApp, "Contents", "MacOS", "Grok Bot");
+const executablePath = path.join(installedApp, "Contents", "MacOS", macosShellExecutableName());
 const executableRealpath = await realpath(executablePath);
 const report = {
   status: "diagnostic-only",
