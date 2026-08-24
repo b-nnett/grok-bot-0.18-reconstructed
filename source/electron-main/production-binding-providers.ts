@@ -464,18 +464,28 @@ export function createElectronProductionNotificationsBinding(): NotificationsBin
 export function createProductionStartupBinding(
   ports: ElectronStartupProviderPorts,
 ): ElectronProductionStartupBindings {
+  const platform = ports.platform ?? process.platform;
+  // `app.isInApplicationsFolder()` and `app.moveToApplicationsFolder()` are macOS-only
+  // Electron APIs (undefined on Linux/Windows). Their only call site,
+  // moveToApplicationsFolderIfNeeded, already early-returns when platform !== "darwin",
+  // so the binding only requires them present on macOS. Demanding them unconditionally
+  // made the production binding fail to compose on Linux.
+  const darwinOnly: Array<[unknown, string]> = platform === "darwin"
+    ? [
+        [ports?.app?.isInApplicationsFolder, "electron.app.isInApplicationsFolder()."],
+        [ports?.app?.moveToApplicationsFolder, "electron.app.moveToApplicationsFolder()."],
+      ]
+    : [];
   for (const [value, label] of [
     [ports?.app?.setPath, "electron.app.setPath()."],
     [ports?.app?.getPath, "electron.app.getPath()."],
-    [ports?.app?.isInApplicationsFolder, "electron.app.isInApplicationsFolder()."],
-    [ports?.app?.moveToApplicationsFolder, "electron.app.moveToApplicationsFolder()."],
+    ...darwinOnly,
     [ports?.app?.relaunch, "electron.app.relaunch()."],
     [ports?.app?.exit, "electron.app.exit()."],
     [ports?.dialog?.showMessageBox, "electron.dialog.showMessageBox()."],
   ] as const) requireFunction(value, label);
   const argv = ports.argv ?? process.argv;
   const env = ports.env ?? process.env;
-  const platform = ports.platform ?? process.platform;
   const buffered: Array<{ readonly level: Parameters<ProductionTelemetrySink["reportDesktopStartup"]>[0]; readonly metadata: Parameters<ProductionTelemetrySink["reportDesktopStartup"]>[1] }> = [];
   let telemetry: ProductionTelemetrySink | undefined;
   const report: ElectronProductionStartupBindings["report"] = (level, metadata) => {
