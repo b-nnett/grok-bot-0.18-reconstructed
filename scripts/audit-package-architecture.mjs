@@ -205,5 +205,5 @@ if (import.meta.filename === process.argv[1]) {
     ? `all thin ${report.expectedCpuType}`
     : `${report.machOCount - universal.length} thin ${report.expectedCpuType} + ${universal.length} universal carrying a verified ${report.expectedCpuType} slice (${universal.map(record => record.path).join(", ")})`;
   console.error(`Architecture audit passed: ${report.machOCount} Mach-O components, ${detail}.`);
-  console.error("Scope: every Mach-O found carries a slice for the target. The audit does not assert that the expected set of components is present -- removal is covered by npm run verify.");
+  console.error(`Scope: every Mach-O found carries a slice for the target, and each required root holds at least one. The audit does not hold an expected inventory, so a package with a native component deleted, or replaced by a non-Mach-O file, audits clean at a lower count (${report.machOCount} here). Nothing else in the pipeline covers that either.`);
 }

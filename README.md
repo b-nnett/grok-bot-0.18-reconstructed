@@ -293,7 +293,14 @@ Measured on a real Intel Mac (Core i7-8700B, macOS 15.7.4):
   (`dist/native/sand-op-launcher` and `dist/native/sand-webauthn-signer`) that
   ship universal (`x86_64 arm64`) in both upstream artifacts**. There is no
   arm64-only executable code in the package. The audit fails the build on a
-  missing root, an empty root, or a mismatched component.
+  missing root, an empty root, or a component that does not carry a slice for the
+  target, and it reads each slice's own Mach-O header rather than trusting the
+  fat table, so a universal that misdeclares its payload is rejected.
+  It holds no expected inventory, so it measures the architecture of what is
+  present rather than that everything is present: deleting a native component, or
+  replacing one with a non-Mach-O file, audits clean at a lower count. `npm run
+  verify` does not cover that case either, so nothing in this pipeline currently
+  detects a removed native binary. Measured, not assumed.
 - The renderer is not weakened for Intel. `npm run arch:compare` shows all 131
   `dist/renderer/**` files are byte-identical between the upstream arm64 and x64
   artifacts, so renderer provenance is shared across architectures.
