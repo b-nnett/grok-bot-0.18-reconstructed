@@ -12,7 +12,7 @@ import {
   resolveMacTarget,
   supportedMacArches,
 } from "../scripts/lib/mac-targets.mjs";
-import { parseMachO, signatureExcludedMachOHash } from "../scripts/lib/macos-shell-invariant.mjs";
+import { inspectReconstructedMacShell, parseMachO, signatureExcludedMachOHash } from "../scripts/lib/macos-shell-invariant.mjs";
 import { validateRuntimeApp } from "../scripts/lib/runtime.mjs";
 import { verifyOfficialMacReference, verifyUnpackedRuntimeManifest } from "../scripts/lib/macos-package-verification.mjs";
 import { auditPackageArchitecture, inspectMachO } from "../scripts/audit-package-architecture.mjs";
@@ -306,4 +306,23 @@ test("an ASAR can never be produced for a non-host architecture", { skip: proces
     if (previous === undefined) delete process.env.GROK_BOT_TARGET_ARCH;
     else process.env.GROK_BOT_TARGET_ARCH = previous;
   }
+});
+
+test("the shell invariant refuses an architecture-blind comparison", () => {
+  const official = buildThinMachO({ cpuType: CPU_TYPE_X86_64 });
+  const reconstructed = buildThinMachO({ cpuType: CPU_TYPE_X86_64, signatureBytes: 64 });
+  // Omitting the expected CPU type must fail rather than silently compare
+  // whatever architecture happens to be present.
+  assert.throws(
+    () => inspectReconstructedMacShell(official, reconstructed),
+    /requires an expected Mach-O CPU type/,
+  );
+  const inspected = inspectReconstructedMacShell(official, reconstructed, { expectedCpuType: CPU_TYPE_X86_64 });
+  assert.equal(inspected.structuralMatch, true);
+  assert.equal(inspected.officialNormalizedHash, inspected.reconstructedNormalizedHash);
+  // And a genuinely cross-architecture pair is still refused.
+  assert.throws(
+    () => inspectReconstructedMacShell(official, buildThinMachO({ cpuType: CPU_TYPE_ARM64 }), { expectedCpuType: CPU_TYPE_X86_64 }),
+    /expected a x86_64 Mach-O executable, got arm64/,
+  );
 });

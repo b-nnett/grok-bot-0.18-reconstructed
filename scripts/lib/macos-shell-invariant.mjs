@@ -129,7 +129,13 @@ export function structuralMachOFingerprint(parsed) {
   });
 }
 
+// Unlike parseMachO, this is a release-verification entry point, so the expected
+// CPU type is mandatory. Leaving it optional would let a future caller silently
+// obtain a weaker, architecture-blind comparison.
 export function inspectReconstructedMacShell(officialBytes, reconstructedBytes, { expectedCpuType } = {}) {
+  if (!Number.isInteger(expectedCpuType)) {
+    throw new TypeError("inspectReconstructedMacShell requires an expected Mach-O CPU type");
+  }
   const official = parseMachO(officialBytes, { expectedCpuType });
   const reconstructed = parseMachO(reconstructedBytes, { expectedCpuType });
   return {
