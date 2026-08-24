@@ -216,12 +216,19 @@ renderer is not byte-identical. It refuses to report on any shared entry for whi
 either side lacks a hash of real bytes, so a file it could not open can never be
 counted as identical, and a short read is refused rather than hashed as zero fill.
 `hashedSharedFileCount` is incremented by the diff loop itself, one per pair of real
-hashes actually compared, so it can disagree with `sharedFileCount` and a run's
-coverage is visible in its own output. `pinnedArtifacts` records whether each side
-really is the pinned upstream release for its architecture; the tool exits non-zero
-rather than report a cross-architecture result for anything else. The renderer
-verdict also fails on any `dist/renderer/**` path present on one side only, so two
-renderers that share few filenames cannot pass on their intersection.
+hashes actually compared, rather than restated from the shared total. Because the
+loop refuses an entry that lacks a hash of real bytes instead of skipping it, the
+two counts are equal in any report the tool emits; a run that could not compare
+something raises rather than quietly reporting reduced coverage. `pinnedAppAsar`
+records whether each side's `app.asar` matches the pinned upstream digest, and the
+tool exits non-zero rather than report a cross-architecture result when it does not.
+That digest covers the archive only: entries the header marks `unpacked` are read
+from the `app.asar.unpacked/` sibling, which it does not cover, so `resolvedFrom`
+records whether each side came whole out of the pinned DMG or from a path the caller
+supplied, and the tool says so on stderr when a side did not. The renderer verdict
+also fails on any `dist/renderer/**` path present on one side only, so two renderers
+that share few filenames cannot pass on their intersection. No renderer entry is
+unpacked, so the renderer result is measured entirely from archive bytes.
 
 Measured (681 arm64 entries = 145 packed + 536 unpacked; 679 x64 entries =
 145 packed + 534 unpacked; 676 shared paths, all 676 byte-compared):
