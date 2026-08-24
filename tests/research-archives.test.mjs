@@ -5,6 +5,8 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
+import { macTargetForArch, supportedMacArches } from "../scripts/lib/mac-targets.mjs";
+
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const archiveRoot = path.join(repositoryRoot, "research-archives", "original", "0.18.0");
 
@@ -41,14 +43,24 @@ test("preserved 0.18.0 installers match the exact public release inventory", asy
 });
 
 test("bootstrap prefers the hash-pinned local archive before the network", async () => {
-  const [attributes, config, bootstrap] = await Promise.all([
+  const [attributes, bootstrap] = await Promise.all([
     readFile(path.join(repositoryRoot, ".gitattributes"), "utf8"),
-    readFile(path.join(repositoryRoot, "scripts", "lib", "config.mjs"), "utf8"),
     readFile(path.join(repositoryRoot, "scripts", "bootstrap-runtime.mjs"), "utf8"),
   ]);
   assert.match(attributes, /research-archives\/original\/\*\*\/\*\.dmg filter=lfs diff=lfs merge=lfs -text/);
   assert.match(attributes, /research-archives\/original\/\*\*\/\*\.exe filter=lfs diff=lfs merge=lfs -text/);
-  assert.match(config, /export const archivedDmg = path\.join\(repoRoot, "research-archives", "original", "0\.18\.0", "macos-arm64", "Grok_Bot_0\.18\.0\.dmg"\)/);
+
+  // Every supported architecture must point its local archive slot inside the
+  // preserved research archive, so a checked-in artifact is always preferred.
+  for (const arch of supportedMacArches) {
+    const target = macTargetForArch(arch);
+    assert.equal(
+      target.archivedDmg,
+      path.join(repositoryRoot, "research-archives", "original", "0.18.0", `macos-${arch}`, path.basename(target.archivedDmg)),
+      `${arch} archive slot must live in the preserved research archive`,
+    );
+  }
+
   assert.match(bootstrap, /const archivedDigest = await sha256\(archivedDmg\)/);
   assert.match(bootstrap, /if \(archivedDigest !== dmgSha256\)/);
   assert.match(bootstrap, /await copyFile\(archivedDmg, cachedDmg\)/);

@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  CPU_TYPE_ARM64,
+  CPU_TYPE_X86_64,
+  assertNativeBuildHost,
+  macTargetForArch,
+  resolveMacTarget,
+  supportedMacArches,
+} from "../scripts/lib/mac-targets.mjs";
+import { parseMachO, signatureExcludedMachOHash } from "../scripts/lib/macos-shell-invariant.mjs";
+import { validateRuntimeApp } from "../scripts/lib/runtime.mjs";
+import { verifyOfficialMacReference, verifyUnpackedRuntimeManifest } from "../scripts/lib/macos-package-verification.mjs";
+import { auditPackageArchitecture, inspectMachO } from "../scripts/audit-package-architecture.mjs";
+
+// A minimal but structurally valid thin 64-bit Mach-O carrying a single
+// LC_CODE_SIGNATURE, which is what parseMachO requires to bound the image.
+function buildThinMachO({ cpuType, cpuSubtype = 0, signatureBytes = 32, magic = 0xfeedfacf }) {
+  const header = Buffer.alloc(32);
+  header.writeUInt32LE(magic, 0);
+  header.writeInt32LE(cpuType, 4);
+  header.writeInt32LE(cpuSubtype, 8);
+  header.writeUInt32LE(2, 12); // MH_EXECUTE
+  header.writeUInt32LE(1, 16); // ncmds
+  header.writeUInt32LE(16, 20); // sizeofcmds
+  header.writeUInt32LE(0, 24);
+  const command = Buffer.alloc(16);
+  command.writeUInt32LE(0x1d, 0); // LC_CODE_SIGNATURE
+  command.writeUInt32LE(16, 4);
+  command.writeUInt32LE(48, 8); // dataOffset immediately after the command
+  command.writeUInt32LE(signatureBytes, 12);
+  return Buffer.concat([header, command, Buffer.alloc(signatureBytes, 0xab)]);
+}
+
+function buildFatMachO() {
+  const head = Buffer.alloc(8 + 20 * 2);
+  head.writeUInt32BE(0xcafebabe, 0);
+  head.writeUInt32BE(2, 4);
+  head.writeInt32BE(CPU_TYPE_X86_64, 8);
+  head.writeInt32BE(CPU_TYPE_ARM64, 28);
+  return head;
+}
+
+const PLIST = version => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleShortVersionString</key><string>${version}</string>
+<key>CFBundleIdentifier</key><string>com.anysphere.sand</string>
+</dict></plist>`;
+
+// Builds a throwaway .app that looks like an upstream runtime.
+async function makeRuntimeApp(root, { version = "0.18.0", cpuType = CPU_TYPE_X86_64, platform = "darwin", arch = "x64" } = {}) {
+  const app = path.join(root, "Grok Bot.app");
+  const deps = path.join(app, "Contents", "Resources", "app.asar.unpacked", "dist", "deps");
+  await mkdir(path.join(app, "Contents", "MacOS"), { recursive: true });
+  await mkdir(deps, { recursive: true });
+  await writeFile(path.join(app, "Contents", "Info.plist"), PLIST(version));
+  await writeFile(path.join(app, "Contents", "MacOS", "Grok Bot"), buildThinMachO({ cpuType }));
+  await writeFile(
+    path.join(deps, "runtime-deps-manifest.json"),
+    JSON.stringify({ platform, arch, required: [], copied: [], nodeFiles: ["x/y.node"] }),
+  );
+  return app;
+}
+
+test("every supported macOS target resolves with a complete artifact identity", () => {
+  assert.deepEqual([...supportedMacArches].sort(), ["arm64", "x64"]);
+  for (const arch of supportedMacArches) {
+    const target = macTargetForArch(arch);
+    assert.equal(target.platform, "darwin");
+    assert.equal(target.arch, arch);
+    assert.equal(target.updatePlatform, `darwin-${arch}`);
+    assert.equal(target.upstreamVersion, "0.18.0");
+    for (const field of ["dmgSha256", "shellSha256", "asarSha256", "signatureExcludedMachOHash"]) {
+      assert.match(target[field], /^[0-9a-f]{64}$/, `${arch}.${field} must be a sha256`);
+    }
+    assert.ok(Number.isInteger(target.dmgBytes) && target.dmgBytes > 0);
+    assert.match(target.dmgUrl, /^https:\/\/downloads\.cursor\.com\/sand\/stable\//);
+    assert.ok(target.dmgUrl.includes(`darwin-${arch}`), `${arch} DMG URL must be architecture specific`);
+  }
+  assert.equal(macTargetForArch("arm64").machOCpuType, CPU_TYPE_ARM64);
+  assert.equal(macTargetForArch("x64").machOCpuType, CPU_TYPE_X86_64);
+  assert.throws(() => macTargetForArch("riscv"), /Unsupported macOS target architecture/);
+});
+
+test("the two architectures never share an artifact identity", () => {
+  const arm = macTargetForArch("arm64");
+  const intel = macTargetForArch("x64");
+  for (const field of ["dmgUrl", "dmgSha256", "shellSha256", "asarSha256", "signatureExcludedMachOHash", "machOCpuType"]) {
+    assert.notEqual(arm[field], intel[field], `${field} must differ per architecture`);
+  }
+});
+
+test("runtime and download caches are architecture-isolated", () => {
+  const arm = macTargetForArch("arm64");
+  const intel = macTargetForArch("x64");
+  assert.notEqual(arm.cachedRuntimeApp, intel.cachedRuntimeApp);
+  assert.notEqual(arm.cachedDmg, intel.cachedDmg);
+  assert.ok(arm.cachedRuntimeApp.includes(`${path.sep}darwin-arm64${path.sep}`));
+  assert.ok(intel.cachedRuntimeApp.includes(`${path.sep}darwin-x64${path.sep}`));
+  assert.ok(arm.cachedDmg.includes(`${path.sep}darwin-arm64${path.sep}`));
+  assert.ok(intel.cachedDmg.includes(`${path.sep}darwin-x64${path.sep}`));
+  // Neither cache may be a prefix of the other, so one can never satisfy the other.
+  assert.ok(!arm.cachedRuntimeApp.startsWith(intel.cachedRuntimeApp));
+  assert.ok(!intel.cachedRuntimeApp.startsWith(arm.cachedRuntimeApp));
+});
+
+test("target selection defaults to the host architecture and refuses cross-architecture native builds", () => {
+  assert.equal(resolveMacTarget().arch, process.arch);
+  const hostTarget = macTargetForArch(process.arch);
+  assert.equal(assertNativeBuildHost(hostTarget), hostTarget);
+  const otherArch = process.arch === "arm64" ? "x64" : "arm64";
+  assert.throws(
+    () => assertNativeBuildHost(macTargetForArch(otherArch)),
+    /build host architecture must equal the target architecture/,
+  );
+});
+
+test("Mach-O parsing accepts each architecture only under its own expectation", () => {
+  const arm = buildThinMachO({ cpuType: CPU_TYPE_ARM64 });
+  const intel = buildThinMachO({ cpuType: CPU_TYPE_X86_64 });
+
+  assert.equal(parseMachO(arm, { expectedCpuType: CPU_TYPE_ARM64 }).cpuType, CPU_TYPE_ARM64);
+  assert.equal(parseMachO(intel, { expectedCpuType: CPU_TYPE_X86_64 }).cpuType, CPU_TYPE_X86_64);
+
+  assert.throws(() => parseMachO(arm, { expectedCpuType: CPU_TYPE_X86_64 }), /expected a x86_64 Mach-O executable, got arm64/);
+  assert.throws(() => parseMachO(intel, { expectedCpuType: CPU_TYPE_ARM64 }), /expected a arm64 Mach-O executable, got x86_64/);
+});
+
+test("Mach-O parsing rejects fat and non-Mach-O images instead of trusting the magic", () => {
+  assert.throws(() => parseMachO(buildFatMachO(), { expectedCpuType: CPU_TYPE_X86_64 }), /fat\/universal binary/);
+  assert.throws(
+    () => parseMachO(buildThinMachO({ cpuType: CPU_TYPE_X86_64, magic: 0xcffaedfe }), { expectedCpuType: CPU_TYPE_X86_64 }),
+    /byte-swapped image/,
+  );
+  assert.throws(() => parseMachO(Buffer.alloc(64), { expectedCpuType: CPU_TYPE_X86_64 }), /got magic 0x0/);
+});
+
+test("the signature-excluded hash still distinguishes architectures", () => {
+  const arm = buildThinMachO({ cpuType: CPU_TYPE_ARM64 });
+  const intel = buildThinMachO({ cpuType: CPU_TYPE_X86_64 });
+  assert.notEqual(signatureExcludedMachOHash(arm), signatureExcludedMachOHash(intel));
+  // Signature payload changes must not alter the normalized identity.
+  const intelResigned = buildThinMachO({ cpuType: CPU_TYPE_X86_64, signatureBytes: 64 });
+  assert.equal(signatureExcludedMachOHash(intel), signatureExcludedMachOHash(intelResigned));
+});
+
+test("a runtime is rejected when its architecture does not match the target", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-arch-"));
+  try {
+    const intelApp = await makeRuntimeApp(root, { cpuType: CPU_TYPE_X86_64, arch: "x64" });
+    await assert.doesNotReject(validateRuntimeApp(intelApp, macTargetForArch("x64")));
+    await assert.rejects(validateRuntimeApp(intelApp, macTargetForArch("arm64")), /is not a arm64 build/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a runtime is rejected when its native manifest disagrees with its shell", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-manifest-"));
+  try {
+    // An Intel shell carrying an arm64 native manifest must never be accepted.
+    const mixed = await makeRuntimeApp(root, { cpuType: CPU_TYPE_X86_64, arch: "arm64" });
+    await assert.rejects(validateRuntimeApp(mixed, macTargetForArch("x64")), /declares darwin\/arm64, expected darwin\/x64/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a runtime is rejected when its version is wrong", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-version-"));
+  try {
+    const app = await makeRuntimeApp(root, { version: "0.24.0" });
+    await assert.rejects(validateRuntimeApp(app, macTargetForArch("x64")), /Expected Grok Bot 0\.18\.0, got 0\.24\.0/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("canonical artifact verification requires an explicit target descriptor", async () => {
+  await assert.rejects(
+    verifyOfficialMacReference({ runtimeApp: "/nonexistent/Grok Bot.app" }),
+    /explicit macOS target descriptor is required/,
+  );
+});
+
+test("the unpacked runtime manifest check never assumes an architecture", async () => {
+  for (const arch of [undefined, null, "arm64x", "universal"]) {
+    await assert.rejects(
+      verifyUnpackedRuntimeManifest({ sourceUnpackedRoot: "/a", packagedUnpackedRoot: "/b", arch }),
+      /An explicit target arch is required/,
+      `arch=${String(arch)} must be refused rather than defaulted`,
+    );
+  }
+});
+
+// Builds the minimum bundle shape the architecture audit insists on covering.
+async function makePackagedApp(root, { plant } = {}) {
+  const app = path.join(root, "Packaged.app");
+  const unpacked = path.join(app, "Contents", "Resources", "app.asar.unpacked", "dist");
+  await mkdir(path.join(app, "Contents", "MacOS"), { recursive: true });
+  await mkdir(path.join(app, "Contents", "Frameworks"), { recursive: true });
+  await mkdir(path.join(unpacked, "deps"), { recursive: true });
+  await mkdir(path.join(unpacked, "native"), { recursive: true });
+  await writeFile(path.join(app, "Contents", "MacOS", "Grok Bot"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
+  await writeFile(path.join(unpacked, "deps", "ok.node"), buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
+  // Non-native assets must never be mistaken for a problem.
+  await writeFile(path.join(unpacked, "deps", "package.json"), '{"name":"x"}');
+  await writeFile(path.join(unpacked, "native", "launcher"), buildFatMachO());
+  if (plant) await writeFile(path.join(unpacked, "deps", plant.name), buildThinMachO({ cpuType: plant.cpuType }));
+  return app;
+}
+
+test("the architecture audit passes a clean Intel package and ignores non-native assets", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-audit-ok-"));
+  try {
+    const app = await makePackagedApp(root);
+    const report = await auditPackageArchitecture({ appPath: app, target: macTargetForArch("x64") });
+    assert.deepEqual(report.failures, []);
+    assert.deepEqual(report.missingRoots, []);
+    assert.equal(report.machOCount, 3);
+    assert.ok(report.nonNativeFileCount >= 1, "package.json must be counted as non-native, not failed");
+    // The universal launcher satisfies an Intel target because it has an x86_64 slice.
+    assert.ok(report.machO.some(entry => entry.kind === "fat" && entry.slices.includes("x86_64")));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the architecture audit fails an Intel package that hides an arm64 native module", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-audit-leak-"));
+  try {
+    // Deliberately extension-less so the audit cannot rely on the filename.
+    const app = await makePackagedApp(root, { plant: { name: "sneaky-binary", cpuType: CPU_TYPE_ARM64 } });
+    const report = await auditPackageArchitecture({ appPath: app, target: macTargetForArch("x64") });
+    assert.equal(report.failures.length, 1);
+    assert.match(report.failures[0].path, /sneaky-binary$/);
+    assert.match(report.failures[0].reason, /no x86_64 slice \(found arm64\)/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the same package is judged against whichever architecture is requested", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-audit-arm-"));
+  try {
+    const app = await makePackagedApp(root);
+    const armReport = await auditPackageArchitecture({ appPath: app, target: macTargetForArch("arm64") });
+    // An all-Intel package must fail an arm64 audit, proving the audit is not hardcoded.
+    assert.ok(armReport.failures.length >= 2, "Intel-only components must fail an arm64 audit");
+    assert.ok(armReport.failures.every(failure => /no arm64 slice/.test(failure.reason)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Mach-O detection is content-based, not extension-based", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "grok-bot-detect-"));
+  try {
+    const nativeNoExtension = path.join(root, "helper");
+    const textPretendingToBeNative = path.join(root, "fake.node");
+    await writeFile(nativeNoExtension, buildThinMachO({ cpuType: CPU_TYPE_X86_64 }));
+    await writeFile(textPretendingToBeNative, "#!/bin/sh\necho not native\n");
+    assert.equal((await inspectMachO(nativeNoExtension)).kind, "thin");
+    assert.equal(await inspectMachO(textPretendingToBeNative), null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
