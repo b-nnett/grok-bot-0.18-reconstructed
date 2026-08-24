@@ -117,12 +117,24 @@ Remote mode remains the default.
 
 ## Requirements
 
+### macOS (the pinned upstream target)
+
 - macOS on Apple Silicon
 - Node.js 26.5.x
 - Xcode Command Line Tools
 - Git LFS
 - Docker Desktop (optional, only for the local sandbox)
 - local Claude Code or Codex authentication for those router choices
+
+### Linux (additive port)
+
+- x86_64, Node.js 26.5.x, Git LFS
+- `p7zip-full` and `imagemagick`, plus the Electron runtime libraries
+- Docker (optional; on Linux it is the sandbox execution path)
+
+Upstream ships no Linux build, so the Linux path substitutes the Electron shell
+and reuses only the checksum-pinned payload. Some macOS-only features degrade.
+See [docs/LINUX.md](docs/LINUX.md) for the full parity matrix and setup.
 
 ## Quick start
 
@@ -151,6 +163,21 @@ bundle identity, ad-hoc signs it, and verifies the result. Output is written to:
 ```text
 dist/Grok Bot 0.18 Reconstructed.app
 ```
+
+### On Linux
+
+```sh
+npm ci
+npm run bootstrap:linux   # extracts the pinned DMG with 7z instead of hdiutil
+npm run check
+npm run package:linux     # assembles dist/grok-bot-linux/
+npm run start:linux       # launch it
+npm run dist:linux        # .tar.gz (with installer) and .AppImage
+```
+
+The Linux build runs the same clean-source `electron-main`/`host` bundles over
+the same checksum-pinned renderer; only the Electron shell underneath differs.
+Details and the feature-parity matrix: [docs/LINUX.md](docs/LINUX.md).
 
 Reconstructed packages disable the upstream updater at the packaging boundary
 and default upstream Sentry and telemetry emission off. Explicitly supplied
@@ -204,6 +231,10 @@ npm run typecheck         # renderer TypeScript
 npm run source:typecheck  # runtime TypeScript
 npm run frontend:build    # build the readable renderer reconstruction
 npm run package           # build, sign, and verify the macOS app
+npm run bootstrap:linux   # source the pinned runtime on Linux (7z)
+npm run package:linux     # assemble the Linux application directory
+npm run start:linux       # launch the Linux application
+npm run dist:linux        # build the Linux .tar.gz and .AppImage
 npm run verify            # verify an existing packaged app
 npm run smoke             # bounded native smoke check
 npm run publication:check # prove a fresh-history export is lossless
@@ -219,6 +250,11 @@ inference, connected plugins, and the local Docker sandbox. This is still an
 experimental reconstruction: it targets one pinned macOS/arm64 release, depends
 on external provider sessions, and does not promise compatibility with future
 Grok Bot versions.
+
+The app also builds, runs, and bundles on Linux/x86_64 as an additive port
+(AppImage and tarball). Because upstream publishes no Linux artifact, that path
+has no release to pin against and a few macOS-only features degrade; both points
+are documented in [docs/LINUX.md](docs/LINUX.md).
 
 For changes, read [CONTRIBUTING.md](CONTRIBUTING.md). For the clean-history
 export procedure, see [docs/PUBLISHING.md](docs/PUBLISHING.md). Technical
