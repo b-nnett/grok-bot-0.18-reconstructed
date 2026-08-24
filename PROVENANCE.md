@@ -31,13 +31,137 @@ supported architectures are pinned independently; see
 
 The Intel artifact carries an `_x64` filename suffix; the arm64 artifact is
 unsuffixed. Both were verified as Developer ID signed by Anysphere Incorporated
-(Team ID `DCNK4UB866`) and notarized: `codesign --verify --deep --strict`
-succeeds and `spctl -a -t install` reports `source=Notarized Developer ID`.
+(Team ID `DCNK4UB866`) and notarized.
 
 The Intel DMG SHA-256 above was independently corroborated against the
 `grok-bot` Homebrew cask as published for 0.18.0, which records the same digest.
 The same cask records the arm64 digest, which matches the artifact preserved in
 this repository byte for byte.
+
+### Reproducing the signature and notarization claims
+
+Every identity claim in this file is re-derivable with stock macOS tools. The
+transcripts below were produced on macOS 15.7.4. Substitute your own path to the
+artifact; for arm64 use the preserved copy under
+`research-archives/original/0.18.0/macos-arm64/`, and for x64 use the copy
+bootstrap caches at `.cache/downloads/darwin-x64/`.
+
+#### 1. Artifact digest and size
+
+```sh
+shasum -a 256 Grok_Bot_0.18.0_x64.dmg
+stat -f%z  Grok_Bot_0.18.0_x64.dmg
+```
+
+Expected: the `DMG SHA-256` and `DMG size` recorded above for that architecture.
+
+#### 2. Notarization, checked on the DMG itself
+
+```sh
+spctl -a -t install -vv Grok_Bot_0.18.0_x64.dmg
+```
+
+```text
+Grok_Bot_0.18.0_x64.dmg: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: Anysphere Incorporated (DCNK4UB866)
+```
+
+The arm64 artifact produces the identical three lines apart from the filename.
+
+#### 3. Mount, then verify the application bundle
+
+```sh
+mkdir -p /tmp/sandmnt
+hdiutil attach -readonly -nobrowse -mountpoint /tmp/sandmnt Grok_Bot_0.18.0_x64.dmg
+codesign --verify --deep --strict --verbose=2 "/tmp/sandmnt/Grok Bot.app"
+```
+
+The verbose form prints one `--prepared`/`--validated` pair per nested bundle and
+finishes with:
+
+```text
+/tmp/sandmnt/Grok Bot.app: valid on disk
+/tmp/sandmnt/Grok Bot.app: satisfies its Designated Requirement
+```
+
+#### 4. Signing identity and Mach-O format
+
+```sh
+codesign -dvvv "/tmp/sandmnt/Grok Bot.app"
+```
+
+x86_64 (Intel):
+
+```text
+Identifier=com.anysphere.sand
+Format=app bundle with Mach-O thin (x86_64)
+Authority=Developer ID Application: Anysphere Incorporated (DCNK4UB866)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=DCNK4UB866
+```
+
+arm64 (Apple silicon):
+
+```text
+Identifier=com.anysphere.sand
+Format=app bundle with Mach-O thin (arm64)
+Authority=Developer ID Application: Anysphere Incorporated (DCNK4UB866)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=DCNK4UB866
+```
+
+`codesign` also prints a `Timestamp=` line (Aug 2026 for both artifacts). It is
+rendered in the reader's local time zone, so its exact text is not a stable
+expectation and is omitted here.
+
+#### 5. Gatekeeper assessment of the application
+
+```sh
+spctl -a -t exec -vv "/tmp/sandmnt/Grok Bot.app"
+```
+
+```text
+/tmp/sandmnt/Grok Bot.app: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: Anysphere Incorporated (DCNK4UB866)
+```
+
+#### 6. Thin Mach-O slice, and the two recorded component hashes
+
+```sh
+lipo -info      "/tmp/sandmnt/Grok Bot.app/Contents/MacOS/Grok Bot"
+shasum -a 256   "/tmp/sandmnt/Grok Bot.app/Contents/MacOS/Grok Bot" \
+                "/tmp/sandmnt/Grok Bot.app/Contents/Resources/app.asar"
+```
+
+x86_64 (Intel):
+
+```text
+Non-fat file: …/Contents/MacOS/Grok Bot is architecture: x86_64
+cafc0729eb84e1b10a13acc625d3095c11180f4f4bac99ae4c9fd9c7a783a467  …/Contents/MacOS/Grok Bot
+6fe7eb6929f8b2474d76773eeb6aed873a364ec3c4be762fac82b4d33b26af54  …/Contents/Resources/app.asar
+```
+
+arm64 (Apple silicon):
+
+```text
+Non-fat file: …/Contents/MacOS/Grok Bot is architecture: arm64
+7fcdbad6228f0b7b90078c9f81968d9246c7f904e62cc5f2bce96dc504e3383e  …/Contents/MacOS/Grok Bot
+6665408168466f9cacc6087e917890c17f59d2e2e9c2404a5c4a59ad79c1de58  …/Contents/Resources/app.asar
+```
+
+These are the `Main executable SHA-256` and `Original app.asar SHA-256` values
+recorded at the top of this file, and `lipo` confirms the recorded
+`Mach-O CPU type` for each.
+
+#### 7. Unmount
+
+```sh
+hdiutil detach /tmp/sandmnt
+```
 
 ### Preservation policy
 
