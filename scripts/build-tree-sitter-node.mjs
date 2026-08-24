@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -65,12 +65,37 @@ export async function ensureNodeTreeSitterRuntime() {
   }
 }
 
-export async function stageNodeTreeSitterRuntime(outputRoot) {
+// The tree-sitter packages ship prebuilt binaries for every platform they
+// support. Only the slot matching this platform/arch can ever be loaded, so the
+// others are pruned: shipping them would put foreign-architecture native code
+// inside the package (an arm64 binary in an Intel build, and vice versa) and
+// waste several megabytes.
+async function pruneForeignPrebuilds(root, keep) {
+  const pruned = [];
+  for (const packageName of packages) {
+    const prebuilds = path.join(root, packageName, "prebuilds");
+    let entries;
+    try { entries = await readdir(prebuilds, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.name === keep) continue;
+      await rm(path.join(prebuilds, entry.name), { recursive: true, force: true });
+      pruned.push(`${packageName}/prebuilds/${entry.name}`);
+    }
+  }
+  return pruned;
+}
+
+export async function stageNodeTreeSitterRuntime(outputRoot, {
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
   const cacheRoot = await ensureNodeTreeSitterRuntime();
   const destination = path.join(outputRoot, "dist", "node-deps");
   await rm(destination, { recursive: true, force: true });
   await mkdir(path.dirname(destination), { recursive: true });
   await cp(cacheRoot, destination, { recursive: true, dereference: true });
+  const pruned = await pruneForeignPrebuilds(destination, `${platform}-${arch}`);
+  if (pruned.length > 0) console.log(`Pruned ${pruned.length} foreign-architecture tree-sitter prebuild(s): ${pruned.join(", ")}`);
   const runtimeNodeModules = path.join(destination, "node_modules");
   await mkdir(runtimeNodeModules, { recursive: true });
   for (const packageName of dependencies) {
