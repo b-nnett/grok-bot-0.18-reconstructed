@@ -117,7 +117,16 @@ Remote mode remains the default.
 
 ## Requirements
 
-- macOS on Apple Silicon
+- macOS, either:
+  - Apple silicon (arm64), or
+  - Intel (x86_64)
+
+  The build compiles native Node/Electron addons locally and bootstraps the
+  matching pinned upstream runtime, so builds are per-architecture and must run
+  on a Mac of the architecture being targeted. There is no universal build and
+  no Rosetta path. See [PROVENANCE.md](PROVENANCE.md) for each architecture's
+  pinned artifact identity, and "Architecture support status" below for exactly
+  what has been verified on Intel.
 - Node.js 26.5.x
 - Xcode Command Line Tools
 - Git LFS
@@ -216,9 +225,38 @@ Generated directories including `.cache`, `.build`, `dist`, `src/app/dist`,
 
 The app launches and the core reconstructed flows are usable, including routed
 inference, connected plugins, and the local Docker sandbox. This is still an
-experimental reconstruction: it targets one pinned macOS/arm64 release, depends
-on external provider sessions, and does not promise compatibility with future
-Grok Bot versions.
+experimental reconstruction: it targets one pinned macOS release per
+architecture, depends on external provider sessions, and does not promise
+compatibility with future Grok Bot versions.
+
+### Architecture support status
+
+Apple silicon (arm64) remains the originally developed and exercised path.
+
+Intel (x86_64) support has been verified on a real Intel Mac (Core i7-8700B,
+macOS 15.7.4) to the following extent:
+
+- verified against the authentic, Developer ID signed and notarized upstream
+  0.18.0 `darwin-x64` artifact;
+- `npm ci`, `npm run check`, `npm run frontend:build`, `npm run bootstrap`,
+  `npm run package`, and `npm run verify` all succeed;
+- `node scripts/audit-package-architecture.mjs` reports every Mach-O component
+  in the package as x86_64, with no arm64-only executable code;
+- the packaged app is ad-hoc signed, passes `codesign --verify --deep --strict`,
+  and launches natively with its full Electron process tree.
+
+Not yet verified on Intel:
+
+- `npm run smoke` reports `PREREQUISITE` (exit 2) rather than `PASS`. This is
+  not architecture specific: the native smoke check requires the clean-source
+  renderer composition, while `npm run package` produces the default
+  checksum-pinned renderer, so the same result occurs on arm64.
+- A real end-to-end OpenRouter inference turn through the packaged Intel app has
+  not been executed, because no OpenRouter credential was available.
+
+Apple silicon was regression-tested at the unit/verification level after the
+architecture refactor, but was not re-run through a native bootstrap, package,
+or smoke cycle, because no Apple silicon machine was available.
 
 For changes, read [CONTRIBUTING.md](CONTRIBUTING.md). For the clean-history
 export procedure, see [docs/PUBLISHING.md](docs/PUBLISHING.md). Technical
