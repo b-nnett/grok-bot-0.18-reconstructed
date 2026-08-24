@@ -40,6 +40,12 @@ export type ProfilePromptSnapshot = AgentProfilePromptSnapshot;
 export interface TurnSettleHost {
   readonly isSubagentRunner: boolean;
   readonly transcriptMirror?: {
+    recover(
+      context: unknown,
+      transcriptId: string,
+      checkpoint: TurnCheckpoint,
+      blobStore: unknown,
+    ): Promise<void>;
     prepareCheckpoint(
       context: unknown,
       transcriptId: string,
@@ -192,6 +198,18 @@ export function createTurnSettle(
   ): void {
     observedSummaryArchiveCount = baseState.summaryArchives.length;
     transcriptPersistenceEnabled = enableTranscriptPersistence;
+  }
+
+  async function recoverTranscriptMirror(
+    context: unknown,
+    checkpoint: TurnCheckpoint,
+  ): Promise<void> {
+    await host.transcriptMirror?.recover(
+      context,
+      host.getTranscriptId(),
+      checkpoint,
+      host.getBlobStore(),
+    );
   }
 
   function prepareCheckpointForPersistence(
@@ -404,6 +422,7 @@ export function createTurnSettle(
 
   return {
     collectors,
+    recoverTranscriptMirror,
     setProfileSnapshot,
     noteProfileUpdateAppended,
     noteBaseState,

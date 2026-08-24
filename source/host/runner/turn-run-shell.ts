@@ -700,6 +700,7 @@ export function createTurnRunShell(host: TurnRunShellHost) {
         options,
         context,
       );
+      await settle.recoverTranscriptMirror(context, prepared.baseState);
       settle.noteBaseState(
         prepared.baseState,
         prepared.transcriptPersistenceEnabled,
