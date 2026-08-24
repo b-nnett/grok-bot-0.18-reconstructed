@@ -18,7 +18,7 @@ import {
   stagedAppDir,
 } from "./config.mjs";
 import { packStagedAppWithIntegrity, verifyStagedPackageIntegrity } from "./asar-integrity.mjs";
-import { officialMacReleaseAsarHash } from "./macos-shell-invariant.mjs";
+import { resolveMacTarget } from "./mac-targets.mjs";
 import { stageNodeTreeSitterRuntime } from "../build-tree-sitter-node.mjs";
 import { run } from "./process.mjs";
 
@@ -163,6 +163,7 @@ async function sha256(target) {
 
 export async function createRendererArtifactProvenance({
   artifactRoot = path.join(repoRoot, "src", "app", "dist", "renderer"),
+  target = resolveMacTarget(),
 } = {}) {
   const relativeRoot = path.relative(repoRoot, artifactRoot).split(path.sep).join("/");
   if (relativeRoot.startsWith("../") || path.isAbsolute(relativeRoot)) {
@@ -180,7 +181,7 @@ export async function createRendererArtifactProvenance({
   return {
     schemaVersion: 1,
     upstreamVersion: "0.18.0",
-    upstreamAppAsarSha256: officialMacReleaseAsarHash,
+    upstreamAppAsarSha256: target.asarSha256,
     mode: "checksum-pinned-artifact-runtime",
     artifactRoot: relativeRoot,
     hashAlgorithm: "sha256",
@@ -214,7 +215,7 @@ async function buildRuntimeDistribution({ outputRoot, composition, rendererMode 
     path.join(outputRoot, "dist/box-exec-daemon/main.cjs"),
   ], { cwd: repoRoot });
   await bundleVirtual("local-exec-daemon", localExecDaemonEntry, path.join(outputRoot, "dist/local-exec-daemon/main.cjs"));
-  await stageNodeTreeSitterRuntime(outputRoot);
+  await stageNodeTreeSitterRuntime(outputRoot, { platform: resolveMacTarget().platform, arch: resolveMacTarget().arch });
   await bundleVirtual("node-agent-coordinator", coordinatorEntry, path.join(outputRoot, "dist/node-agent-coordinator/main.cjs"));
   let renderer;
   if (rendererMode === "clean-source") {

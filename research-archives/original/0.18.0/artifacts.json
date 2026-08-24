@@ -9,7 +9,17 @@
       "path": "macos-arm64/Grok_Bot_0.18.0.dmg",
       "bytes": 155793020,
       "sha256": "a253ccd8aab01e083f9812a0264354c5034d8ba7f0610bbb557e82ae77d203eb",
-      "sourceUrl": "https://downloads.cursor.com/grokbot/stable/darwin-arm64/0.18.0/Grok_Bot_0.18.0.dmg"
+      "sourceUrl": "https://downloads.cursor.com/sand/stable/darwin-arm64/0.18.0/Grok_Bot_0.18.0.dmg",
+      "preserved": true
+    },
+    {
+      "platform": "darwin",
+      "architecture": "x64",
+      "path": "macos-x64/Grok_Bot_0.18.0_x64.dmg",
+      "bytes": 165469316,
+      "sha256": "acb0c8ae9dc71dc1326ba70307f8ea104a3acb177792a58a5f3b5e2bd3c0f965",
+      "sourceUrl": "https://downloads.cursor.com/sand/stable/darwin-x64/0.18.0/Grok_Bot_0.18.0_x64.dmg",
+      "preserved": false
     },
     {
       "platform": "win32",
@@ -17,7 +27,8 @@
       "path": "windows-x64/Grok_Bot_0.18.0_Setup.exe",
       "bytes": 125825552,
       "sha256": "464079a15ef5fa8b61ccea8fffcc78f63cfcf6df65fb0ad5e725d8b95f7e437e",
-      "sourceUrl": "https://downloads.cursor.com/grokbot/stable/win32-x64/0.18.0/Grok_Bot_0.18.0_Setup.exe"
+      "sourceUrl": "https://downloads.cursor.com/sand/stable/win32-x64/0.18.0/Grok_Bot_0.18.0_Setup.exe",
+      "preserved": true
     }
   ]
 }

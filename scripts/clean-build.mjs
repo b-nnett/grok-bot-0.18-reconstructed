@@ -38,6 +38,8 @@ import {
 import { applyOriginalRendererRouterPatch } from "./lib/router-renderer-patch.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
+import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
+
 export const defaultElectronMainBindingManifestPath = path.join(repoRoot, "manifests/reconstruction/electron-main-production-bindings-manifest.json");
 
 function sha256(value) {
@@ -240,6 +242,10 @@ export async function buildReconstructedAsar({
   electronMainBindingManifest = process.env.GROK_BOT_ELECTRON_MAIN_BINDINGS_MANIFEST?.trim()
     || (existsSync(defaultElectronMainBindingManifestPath) ? defaultElectronMainBindingManifestPath : null),
 } = {}) {
+  // Native addons are compiled locally, so an ASAR may only ever be produced
+  // for the host architecture. Assert here as well as in the packaging entry
+  // points, so GROK_BOT_TARGET_ARCH cannot mislabel an archive's provenance.
+  assertNativeBuildHost(resolveMacTarget());
   const built = await buildBaseReconstructedAsar({ pack: false });
   const prepared = await prepareProductionActivations(built, hostBindingManifest, electronMainBindingManifest, runtimeComposition, { reconstructedPackage: true });
   const clean = await attachCompositionAudit(prepared);
@@ -259,6 +265,7 @@ export async function buildFidelityReconstructedAsar({
   unpackedRoot = fidelityBuiltAsarUnpacked,
   cleanOutputRoot = fidelityCleanBuildDir,
 } = {}) {
+  assertNativeBuildHost(resolveMacTarget());
   const fallback = await buildAsar({
     pack: false,
     buildRoot,

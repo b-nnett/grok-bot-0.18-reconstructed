@@ -6,9 +6,6 @@ const thisDir = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(thisDir, "../..");
 export const sourceAppDir = path.join(repoRoot, "src", "app");
 export const cacheDir = path.join(repoRoot, ".cache");
-export const cachedRuntimeApp = path.join(cacheDir, "runtime", "Grok Bot.app");
-export const cachedDmg = path.join(cacheDir, "downloads", "Grok_Bot_0.18.0.dmg");
-export const archivedDmg = path.join(repoRoot, "research-archives", "original", "0.18.0", "macos-arm64", "Grok_Bot_0.18.0.dmg");
 export const buildDir = path.join(repoRoot, ".build");
 export const stagedAppDir = path.join(buildDir, "app");
 export const builtAsar = path.join(buildDir, "app.asar");
@@ -38,11 +35,11 @@ export const frontendDir = path.join(repoRoot, "frontend");
 export const devOutputApp = path.join(outputDir, "Grok Bot 0.18 Dev.app");
 export const devProfileDir = path.join(cacheDir, "dev-profile");
 
+// Per-architecture upstream artifact identity (URLs, checksums, cache paths)
+// lives in ./mac-targets.mjs; this module holds only architecture-independent
+// repository layout.
 export const upstreamVersion = "0.18.0";
 export const reconstructedBundleId = "com.anysphere.sand.reconstructed";
 export const reconstructedName = "Grok Bot 0.18 Reconstructed";
 export const fidelityBundleId = "com.anysphere.sand.reconstructed.fidelity";
 export const fidelityName = "Grok Bot 0.18 Fidelity";
-export const dmgUrl = "https://downloads.cursor.com/grokbot/stable/darwin-arm64/0.18.0/Grok_Bot_0.18.0.dmg";
-export const dmgSha256 = "a253ccd8aab01e083f9812a0264354c5034d8ba7f0610bbb557e82ae77d203eb";
-export const upstreamAsarSha256 = "6665408168466f9cacc6087e917890c17f59d2e2e9c2404a5c4a59ad79c1de58";

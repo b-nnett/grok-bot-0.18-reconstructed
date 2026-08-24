@@ -4,12 +4,13 @@ import path from "node:path";
 
 import { extractFile, listPackage, statFile } from "@electron/asar";
 
-import {
-  expectedSignatureExcludedMachOHash,
-  inspectReconstructedMacShell,
-  officialMacReleaseAsarHash,
-  officialMacReleaseShellHash,
-} from "./macos-shell-invariant.mjs";
+import { assertCompleteTarget } from "./mac-targets.mjs";
+import { inspectReconstructedMacShell } from "./macos-shell-invariant.mjs";
+
+// Every canonical identity below comes from the caller's resolved target
+// descriptor, so verification is always checked against the architecture that
+// is actually being built rather than a module-level default.
+const requireTarget = target => assertCompleteTarget(target);
 
 // Electron and daemon-native payloads are separate runtime domains. Both are
 // unpacked from the ASAR and must remain byte-identical to their staged trees;
@@ -24,6 +25,7 @@ export async function verifyChecksumPinnedRendererPackage({
   archivePath,
   sourceRendererRoot,
   officialArchivePath,
+  target,
   provenancePath = "dist/renderer-artifact-provenance.json",
   buildManifestPath = "dist/reconstruction-build.json",
   rendererExtensionPath = "dist/renderer-router-extension.json",
@@ -31,6 +33,9 @@ export async function verifyChecksumPinnedRendererPackage({
   if ([archivePath, sourceRendererRoot].some(value => typeof value !== "string" || value.length === 0)) {
     throw new TypeError("Explicit archivePath and sourceRendererRoot paths are required");
   }
+  // The renderer payload is byte-identical across macOS architectures, but the
+  // ASAR that carries it is not, so provenance binds to the target's ASAR.
+  const { asarSha256, arch } = requireTarget(target);
   const buildManifest = JSON.parse(extractFile(archivePath, buildManifestPath).toString("utf8"));
   const renderer = buildManifest.runtimeComposition?.find(runtime => runtime.runtime === "renderer");
   if (renderer?.mode !== "checksum-pinned-artifact-runtime" || renderer.provenance !== provenancePath) {
@@ -41,8 +46,8 @@ export async function verifyChecksumPinnedRendererPackage({
   if (provenance.mode !== renderer.mode || provenance.hashAlgorithm !== "sha256" || !Array.isArray(provenance.files)) {
     throw new Error("Fidelity renderer provenance contract is invalid");
   }
-  if (provenance.upstreamAppAsarSha256 !== officialMacReleaseAsarHash) {
-    throw new Error("Fidelity renderer provenance is not bound to the canonical shipped 0.18 Mac ASAR");
+  if (provenance.upstreamAppAsarSha256 !== asarSha256) {
+    throw new Error(`Fidelity renderer provenance is not bound to the canonical shipped 0.18 Mac ${arch} ASAR`);
   }
   const expectedFiles = new Map();
   for (const record of provenance.files) {
@@ -65,8 +70,8 @@ export async function verifyChecksumPinnedRendererPackage({
     throw new Error("Fidelity renderer aggregate inventory hash is invalid");
   }
   if (officialArchivePath != null) {
-    if (sha256(await readFile(officialArchivePath)) !== officialMacReleaseAsarHash) {
-      throw new Error("Renderer verification received a non-canonical official Mac ASAR");
+    if (sha256(await readFile(officialArchivePath)) !== asarSha256) {
+      throw new Error(`Renderer verification received a non-canonical official Mac ${arch} ASAR`);
     }
     const officialFiles = [];
     for (const raw of listPackage(officialArchivePath)) {
@@ -278,21 +283,27 @@ async function relativeInventory(root) {
   return files.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-export async function verifyOfficialMacReference({ runtimeApp } = {}) {
+export async function verifyOfficialMacReference({ runtimeApp, target } = {}) {
   if (typeof runtimeApp !== "string" || runtimeApp.length === 0) throw new TypeError("An explicit official runtime app path is required");
+  const { shellSha256, asarSha256, arch } = requireTarget(target);
   const shellPath = path.join(runtimeApp, "Contents", "MacOS", "Grok Bot");
   const asarPath = path.join(runtimeApp, "Contents", "Resources", "app.asar");
   const [shell, asar] = await Promise.all([readFile(shellPath), readFile(asarPath)]);
   const shellHash = sha256(shell);
   const asarHash = sha256(asar);
-  if (shellHash !== officialMacReleaseShellHash) throw new Error(`Official Mac shell reference drifted: ${shellHash}`);
-  if (asarHash !== officialMacReleaseAsarHash) throw new Error(`Official Mac app.asar reference drifted: ${asarHash}`);
-  return { shellPath, asarPath, shellHash, asarHash };
+  if (shellHash !== shellSha256) throw new Error(`Official Mac ${arch} shell reference drifted: ${shellHash}`);
+  if (asarHash !== asarSha256) throw new Error(`Official Mac ${arch} app.asar reference drifted: ${asarHash}`);
+  return { shellPath, asarPath, shellHash, asarHash, arch };
 }
 
-export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, platform = "darwin", arch = "arm64" } = {}) {
+export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, platform = "darwin", arch } = {}) {
   if (typeof sourceUnpackedRoot !== "string" || typeof packagedUnpackedRoot !== "string") {
     throw new TypeError("Explicit sourceUnpackedRoot and packagedUnpackedRoot paths are required");
+  }
+  // No default: the manifest must be checked against the architecture actually
+  // being packaged, never an assumed one.
+  if (arch !== "arm64" && arch !== "x64") {
+    throw new TypeError(`An explicit target arch is required for the unpacked runtime manifest, got ${JSON.stringify(arch)}`);
   }
   const sourceManifestPath = path.join(sourceUnpackedRoot, MANIFEST_RELATIVE);
   const packagedManifestPath = path.join(packagedUnpackedRoot, MANIFEST_RELATIVE);
@@ -334,10 +345,11 @@ export async function verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packag
   return { platform, arch, nodeFileCount: manifest.nodeFiles.length, runtimeFileCount: source.size, manifestSha256: sha256(sourceManifestBytes) };
 }
 
-export async function verifyReconstructedMacPackage({ officialApp, reconstructedApp, sourceUnpackedRoot, packagedUnpackedRoot } = {}) {
+export async function verifyReconstructedMacPackage({ officialApp, reconstructedApp, sourceUnpackedRoot, packagedUnpackedRoot, target } = {}) {
   if ([officialApp, reconstructedApp, sourceUnpackedRoot, packagedUnpackedRoot].some(value => typeof value !== "string" || value.length === 0)) {
     throw new TypeError("Explicit officialApp, reconstructedApp, sourceUnpackedRoot, and packagedUnpackedRoot paths are required");
   }
+  const { shellSha256, asarSha256, signatureExcludedMachOHash, machOCpuType, arch } = requireTarget(target);
   const officialShellPath = path.join(officialApp, "Contents", "MacOS", "Grok Bot");
   const reconstructedShellPath = path.join(reconstructedApp, "Contents", "MacOS", "Grok Bot");
   const officialAsarPath = path.join(officialApp, "Contents", "Resources", "app.asar");
@@ -348,14 +360,14 @@ export async function verifyReconstructedMacPackage({ officialApp, reconstructed
     readFile(officialAsarPath),
     readFile(reconstructedAsarPath),
   ]);
-  const invariant = inspectReconstructedMacShell(officialShell, reconstructedShell);
-  if (invariant.officialHash !== officialMacReleaseShellHash) throw new Error("Reconstructed verification received a non-canonical official shell reference");
-  if (invariant.officialNormalizedHash !== expectedSignatureExcludedMachOHash || invariant.reconstructedNormalizedHash !== expectedSignatureExcludedMachOHash || !invariant.structuralMatch) {
-    throw new Error("Reconstructed Mac shell failed the signature-excluded Electron structural invariant");
+  const invariant = inspectReconstructedMacShell(officialShell, reconstructedShell, { expectedCpuType: machOCpuType });
+  if (invariant.officialHash !== shellSha256) throw new Error(`Reconstructed verification received a non-canonical official ${arch} shell reference`);
+  if (invariant.officialNormalizedHash !== signatureExcludedMachOHash || invariant.reconstructedNormalizedHash !== signatureExcludedMachOHash || !invariant.structuralMatch) {
+    throw new Error(`Reconstructed Mac ${arch} shell failed the signature-excluded Electron structural invariant`);
   }
-  if (invariant.reconstructedHash === officialMacReleaseShellHash) throw new Error("Reconstructed package must not copy the official signed shell");
-  if (sha256(officialAsar) !== officialMacReleaseAsarHash) throw new Error("Reconstructed verification received a non-canonical official app.asar reference");
-  if (sha256(reconstructedAsar) === officialMacReleaseAsarHash) throw new Error("Reconstructed package must not copy the official app.asar");
-  const runtime = await verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot });
+  if (invariant.reconstructedHash === shellSha256) throw new Error("Reconstructed package must not copy the official signed shell");
+  if (sha256(officialAsar) !== asarSha256) throw new Error(`Reconstructed verification received a non-canonical official ${arch} app.asar reference`);
+  if (sha256(reconstructedAsar) === asarSha256) throw new Error("Reconstructed package must not copy the official app.asar");
+  const runtime = await verifyUnpackedRuntimeManifest({ sourceUnpackedRoot, packagedUnpackedRoot, platform: target.platform, arch });
   return { invariant, reconstructedAsarHash: sha256(reconstructedAsar), runtime };
 }

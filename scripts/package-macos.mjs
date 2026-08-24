@@ -8,6 +8,8 @@ import {
 } from "./lib/config.mjs";
 import { buildFidelityReconstructedAsar } from "./clean-build.mjs";
 import { signAppBundleAdHoc } from "./lib/codesign.mjs";
+import { auditPackageArchitecture } from "./audit-package-architecture.mjs";
+import { assertNativeBuildHost, resolveMacTarget } from "./lib/mac-targets.mjs";
 import { verifyOfficialMacReference, verifyReconstructedMacPackage } from "./lib/macos-package-verification.mjs";
 import { run } from "./lib/process.mjs";
 import { SYSTEM_TOOLS } from "./lib/system-tools.mjs";
@@ -16,13 +18,18 @@ if (process.platform !== "darwin") {
   throw new Error("The reconstructed macOS application can only be packaged on macOS.");
 }
 
+// The package embeds locally compiled native addons, so the target architecture
+// is always the host architecture.
+const target = assertNativeBuildHost(resolveMacTarget());
+console.log(`Packaging for ${target.platform}-${target.arch}`);
+
 // Keep the checksum-pinned shipped renderer as the polished UI authority. Small
 // reconstructed UI extensions are installed by the clean preload, leaving the
 // original renderer chunks byte-for-byte intact.
 const { builtAsar, builtAsarUnpacked, runtimeApp } = await buildFidelityReconstructedAsar();
 // Keep the signed release audit separate from the reconstructed package audit:
 // the official app is reference-only and is never used as the runtime payload.
-await verifyOfficialMacReference({ runtimeApp });
+await verifyOfficialMacReference({ runtimeApp, target });
 await mkdir(outputDir, { recursive: true });
 await rm(outputApp, { recursive: true, force: true });
 await run(SYSTEM_TOOLS.ditto, [runtimeApp, outputApp]);
@@ -72,6 +79,23 @@ const verification = await verifyReconstructedMacPackage({
   reconstructedApp: outputApp,
   sourceUnpackedRoot: builtAsarUnpacked,
   packagedUnpackedRoot: packagedUnpacked,
+  target,
 });
 
-console.log(`Packaged application: ${outputApp} (${verification.runtime.nodeFileCount} native manifest entries, ${verification.runtime.runtimeFileCount} unpacked runtime files)`);
+// Fail the build if any native component in the finished bundle is not built for
+// the target architecture. This runs on the signed output, so it audits exactly
+// what would ship.
+const architecture = await auditPackageArchitecture({ appPath: outputApp, target });
+if (architecture.missingRoots.length > 0) {
+  throw new Error(`Packaged application is missing required native roots: ${architecture.missingRoots.join(", ")}`);
+}
+if (architecture.emptyRoots.length > 0) {
+  throw new Error(`Packaged application has no native code in: ${architecture.emptyRoots.join(", ")}`);
+}
+if (architecture.failures.length > 0) {
+  const detail = architecture.failures.map(failure => `${failure.path}: ${failure.reason}`).join("; ");
+  throw new Error(`Packaged application contains non-${architecture.expectedCpuType} native components: ${detail}`);
+}
+
+console.log(`Packaged application: ${outputApp} (${target.platform}-${target.arch}, ${verification.runtime.nodeFileCount} native manifest entries, ${verification.runtime.runtimeFileCount} unpacked runtime files)`);
+console.log(`Architecture audit: ${architecture.machOCount} Mach-O components, all ${architecture.expectedCpuType}.`);

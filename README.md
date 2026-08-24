@@ -92,7 +92,9 @@ Open **Settings → Router** to choose the backend used for new turns:
 Cursor is the default. Claude Code and Codex do not require separate API keys
 when their local clients are already authenticated. The application preserves
 streaming responses, thinking state, reactions, rich plugin mentions, and MCP
-tool execution across routed conversations.
+tool execution across routed conversations. Of these, only streaming through a
+routed conversation has been re-verified since the architecture refactor, and
+only on Intel; see [Architecture support status](#architecture-support-status).
 
 **Usage & Billing** shows the locally recorded request and token totals for
 providers that return usage data. These figures are activity records, not an
@@ -117,7 +119,16 @@ Remote mode remains the default.
 
 ## Requirements
 
-- macOS on Apple Silicon
+- macOS, either:
+  - Apple silicon (arm64), or
+  - Intel (x86_64)
+
+  The build compiles native Node/Electron addons locally and bootstraps the
+  matching pinned upstream runtime, so builds are per-architecture and must run
+  on a Mac of the architecture being targeted. There is no universal build and
+  no Rosetta path. See [PROVENANCE.md](PROVENANCE.md) for each architecture's
+  pinned artifact identity, and "Architecture support status" below for exactly
+  what has been verified on Intel.
 - Node.js 26.5.x
 - Xcode Command Line Tools
 - Git LFS
@@ -143,6 +154,29 @@ open "dist/Grok Bot 0.18 Reconstructed.app"
 `GROK_BOT_018_APP` can also point to an existing application copy. Bootstrap
 verifies both the DMG and `app.asar`, caches the matching Electron runtime, and
 hydrates the ignored `src/app/dist` build input.
+
+#### Existing checkouts: the bootstrap caches moved
+
+Bootstrap caches are now architecture-scoped, so a cached runtime of one
+architecture can never satisfy a bootstrap for the other:
+
+| | before | now |
+| --- | --- | --- |
+| DMG | `.cache/downloads/Grok_Bot_0.18.0.dmg` | `.cache/downloads/darwin-<arch>/…` |
+| runtime | `.cache/runtime/Grok Bot.app` | `.cache/runtime/darwin-<arch>/Grok Bot.app` |
+
+A checkout that was bootstrapped before this change still has files at the old
+paths, and nothing reads them any more. The next `npm run bootstrap` therefore
+repopulates the new paths from scratch: it re-copies the pinned DMG from the Git
+LFS archive (155,793,020 bytes on arm64) — or re-downloads it from the public URL
+if that archive is absent — and extracts the runtime again. Measured on an Intel
+checkout, the two arch-scoped caches occupy 158 MB and 399 MB.
+
+The old files are inert but not removed automatically. Delete them by hand:
+
+```sh
+rm -rf ".cache/downloads/Grok_Bot_0.18.0.dmg" ".cache/runtime/Grok Bot.app"
+```
 
 `npm run package` compiles the reconstructed runtimes, applies the narrow
 renderer/settings transform, creates the app bundle, assigns the reconstructed
@@ -205,7 +239,9 @@ npm run source:typecheck  # runtime TypeScript
 npm run frontend:build    # build the readable renderer reconstruction
 npm run package           # build, sign, and verify the macOS app
 npm run verify            # verify an existing packaged app
-npm run smoke             # bounded native smoke check
+npm run arch:audit        # prove every native component matches the target arch
+npm run arch:compare      # compare the two pinned upstream artifacts
+npm run smoke             # bounded native smoke check (see "Known issues")
 npm run publication:check # prove a fresh-history export is lossless
 ```
 
@@ -215,10 +251,142 @@ Generated directories including `.cache`, `.build`, `dist`, `src/app/dist`,
 ## Project status
 
 The app launches and the core reconstructed flows are usable, including routed
-inference, connected plugins, and the local Docker sandbox. This is still an
-experimental reconstruction: it targets one pinned macOS/arm64 release, depends
-on external provider sessions, and does not promise compatibility with future
-Grok Bot versions.
+inference, connected plugins, and the local Docker sandbox. That description
+reflects the arm64 path as it stood before the architecture refactor; read
+[Architecture support status](#architecture-support-status) for what has actually
+been measured since, on which architecture, and what has not. In particular,
+plugin and sandbox flows have not been exercised on Intel, and no
+GUI-driven turn has been completed on either architecture since the refactor.
+This is still an experimental reconstruction: it targets one pinned macOS release per
+architecture, depends on external provider sessions, and does not promise
+compatibility with future Grok Bot versions.
+
+### Architecture support status
+
+Both macOS architectures are supported and pinned independently. Apple silicon
+(arm64) remains the originally developed path; Intel (x86_64) support was added
+later and is the architecture on which the evidence below was gathered.
+
+#### Verified on Intel (x86_64)
+
+Measured on a real Intel Mac (Core i7-8700B, macOS 15.7.4):
+
+- The build is anchored to the authentic upstream `darwin-x64` 0.18.0 artifact:
+
+  | | |
+  | --- | --- |
+  | URL | `https://downloads.cursor.com/sand/stable/darwin-x64/0.18.0/Grok_Bot_0.18.0_x64.dmg` |
+  | SHA-256 | `acb0c8ae9dc71dc1326ba70307f8ea104a3acb177792a58a5f3b5e2bd3c0f965` |
+  | Size | 165469316 bytes |
+  | Signature | Developer ID Application: Anysphere Incorporated (`DCNK4UB866`), notarized |
+
+  `spctl -a -t install` reports `source=Notarized Developer ID` and
+  `codesign --verify --deep --strict` succeeds. See
+  [PROVENANCE.md](PROVENANCE.md) for the commands and their expected output.
+
+- `npm ci`, `npm run check`, `npm run frontend:build`, `npm run bootstrap`,
+  `npm run package`, `npm run verify` and `npm run publication:check` all
+  succeed.
+- The architecture audit — run as part of `npm run package`, and standalone as
+  `npm run arch:audit` — walks the finished package and reports **41 Mach-O
+  components: 39 thin x86_64, plus the two upstream launchers
+  (`dist/native/sand-op-launcher` and `dist/native/sand-webauthn-signer`) that
+  ship universal (`x86_64 arm64`) in both upstream artifacts**. There is no
+  arm64-only executable code in the package. The audit fails the build on a
+  missing root, an empty root, or a component that does not carry a slice for the
+  target, and it reads each slice's own Mach-O header rather than trusting the
+  fat table, so a universal that misdeclares its payload is rejected.
+  It holds no expected inventory, so it measures the architecture of what is
+  present rather than that everything is present: deleting a native component, or
+  replacing one with a non-Mach-O file, audits clean at a lower count. `npm run
+  verify` does not cover that case either, so nothing in this pipeline currently
+  detects a removed native binary. Measured, not assumed.
+- The renderer is not weakened for Intel. `npm run arch:compare` shows all 131
+  `dist/renderer/**` files are byte-identical between the upstream arm64 and x64
+  artifacts, so renderer provenance is shared across architectures.
+- The packaged app is ad-hoc signed, passes `codesign --verify --deep --strict`,
+  and launches natively with its full Electron process tree
+  (Electron 42.1.0 / Node 24.15.0 / `process.arch` = `x64`).
+- Of the ten native modules in the package, nine load cleanly under the packaged
+  Electron runtime. The tenth, `better_sqlite3.node`, does not — see
+  "Known issues" below.
+
+#### Inference: verified through the coordinator path
+
+A real OpenRouter turn was driven through the packaged Intel runtime and streamed
+back: the shipped coordinator bundle was executed out of `app.asar`, the shipped
+inference router took the turn, a real streaming HTTPS request reached OpenRouter,
+and the response arrived incrementally through the app's own transcript pipeline
+and was persisted along with real token accounting. The model was
+`stealth/ox-alpha`, pinned through the documented `SAND_OPENROUTER_MODEL`
+override; no product default was changed and no shipped byte was patched. The
+result was reproduced across two independently built harnesses — one against a
+stubbed gateway, one against a real booted host — with matching token accounting.
+
+Scope, stated precisely. That run exercised the coordinator and router path. It
+did **not** exercise:
+
+- the Electron renderer or any UI;
+- the electron-main process and its `ipcRenderer` hop;
+- the genuine `utilityProcess` + `MessageChannelMain` carrier (the equivalent
+  fork-IPC carrier branch was exercised instead; everything downstream of the
+  carrier choice is the same code);
+- provider paths other than `openrouter`;
+- tool-calling or MCP, which was a genuine no-tool single-step turn.
+
+Those gaps exist because the desktop application requires a Cursor account. The
+renderer's boot gate yields the application shell only when
+`getCursorAuthStatus()` reports `logged-in`; it reads no provider term, and there
+is no shipped bypass. Settings → Router therefore cannot be opened before signing
+in, and no GUI-driven turn could be reached without an account. After sign-in,
+OpenRouter is a first-class provider selected from Settings → Router. This is
+upstream product behaviour in upstream renderer code, it contains nothing
+architecture-specific, and — because the upstream renderer is byte-identical
+across arm64 and x64 — it is identical on Apple silicon. It is not an Intel
+defect.
+
+Consistent with that gate, across two real app launches on Intel startup never
+reached coordinator creation: no coordinator process appeared and a stubbed
+gateway logged zero requests.
+
+#### Not verified on Intel
+
+- **`npm run smoke` reports `PREREQUISITE` and exits 2**, rather than `PASS`.
+  This is pre-existing and architecture-independent: the native smoke check
+  requires the clean-source renderer composition
+  (`dist/renderer/renderer-source-provenance.json`), while `npm run package`
+  produces the default checksum-pinned renderer, which does not contain that
+  file. The same result occurs on arm64. It is not an Intel defect and it is not
+  fixed here. Note also that the clean-source renderer composition is not
+  currently equivalent to the shipped one — its Router panel does not persist a
+  provider change — so packaging it to make smoke pass would be a functional
+  regression rather than a scope change.
+- The GUI-driven inference path, for the reason given above.
+
+#### Apple silicon (arm64) regression status
+
+**Verified statically only.** No Apple silicon machine was available, so after
+the architecture refactor arm64 was never re-run through a native bootstrap,
+package, launch or smoke cycle. What was exercised is the unit and
+target-descriptor level: the test suite, and negative controls confirming that an
+arm64-targeted `npm run verify` and `npm run arch:audit` correctly *reject* an
+x86_64 package. Checksums for arm64 are unchanged and no verification was
+relaxed, but that is an argument from the code, not a measurement on the
+hardware. Treat arm64 as untested at runtime since the refactor.
+
+### Known issues
+
+- `dist/deps/better-sqlite3/build/Release/better_sqlite3.node` is shipped
+  compiled against `NODE_MODULE_VERSION` 127 and cannot load under the Electron
+  42 runtime, which requires 146. Nothing loads it: the host bundle contains no
+  reference to `better-sqlite3` and persists through Node 24's built-in
+  `node:sqlite` instead. Databases are created and written normally with the
+  module unloadable. This is dead weight rather than a blocker, on either
+  architecture.
+- The box exec daemon cannot be spawned from inside `app.asar`. It spawns with
+  `cwd` set to the directory of its entry path, which inside an asar is a file,
+  so the spawn fails with `ENOTDIR`. This blocks turns that need shell or exec
+  tools. It is architecture-independent.
 
 For changes, read [CONTRIBUTING.md](CONTRIBUTING.md). For the clean-history
 export procedure, see [docs/PUBLISHING.md](docs/PUBLISHING.md). Technical
