@@ -24,7 +24,8 @@
     "typecheck": "tsc --project frontend/tsconfig.json",
     "source:typecheck": "tsc --project source/tsconfig.json",
     "verify": "node scripts/verify.mjs",
-    "arch:audit": "node scripts/audit-package-architecture.mjs"
+    "arch:audit": "node scripts/audit-package-architecture.mjs",
+    "arch:compare": "node scripts/compare-mac-architectures.mjs"
   },
   "devDependencies": {
     "@electron/asar": "4.2.1",

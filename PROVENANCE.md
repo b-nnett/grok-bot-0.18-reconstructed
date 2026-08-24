@@ -65,8 +65,15 @@ each artifact in full and confirming its SHA-256.
 
 ## Relationship between the two architectures
 
-Measured by complete per-file inventory and hash comparison of both `app.asar`
-archives (681 arm64 entries, 679 x64 entries):
+Reproduce everything in this section with:
+
+```
+npm run arch:compare
+```
+
+`scripts/compare-mac-architectures.mjs` mounts or reads both artifacts, rebuilds
+a complete per-file inventory of each `app.asar`, and exits non-zero if the
+renderer is not byte-identical. Measured (681 arm64 entries, 679 x64 entries):
 
 - The two `app.asar` archives are **not** byte-identical.
 - The renderer **is** byte-identical: all 131 `dist/renderer/**` files match
@@ -80,8 +87,8 @@ archives (681 arm64 entries, 679 x64 entries):
 - 6 JavaScript bundles differ in bytes but not in meaning. Each embeds
   Buildkite CI job paths (`buildkite-job-<uuid>/sand-release-build-<uuid>.<suffix>`)
   that differ per build. After normalizing only that pattern, all six hash
-  identically, with matching occurrence counts (for example 3035 occurrences in
-  `dist/host/host-main.cjs` on both architectures).
+  identically, which `npm run arch:compare` reports as
+  `onlyBuildPathDifferences: true`.
 
 `dist/native/sand-op-launcher` and `dist/native/sand-webauthn-signer` are
 already universal (`x86_64 arm64`) in both artifacts.
