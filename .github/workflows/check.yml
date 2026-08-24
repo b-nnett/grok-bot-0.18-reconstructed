@@ -13,6 +13,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # research-archives.test.mjs asserts the preserved installers match
+          # their recorded byte counts. Without this the DMG and EXE arrive as
+          # ~134-byte LFS pointers and the test fails.
+          lfs: true
       - uses: actions/setup-node@v4
         with:
           node-version: 26.5.0
