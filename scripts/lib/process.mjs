@@ -47,7 +47,10 @@ export async function capture(command, args, options = {}) {
       stderr += chunk;
     });
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    // Resolve on "close", not "exit". "exit" can fire before the piped stdio is
+    // drained, which intermittently yields truncated (or empty) output even for
+    // a process that exited 0.
+    child.once("close", (code, signal) => {
       if (code === 0) {
         resolve(stdout.trim());
         return;
