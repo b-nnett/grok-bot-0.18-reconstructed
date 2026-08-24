@@ -39,6 +39,20 @@ The Intel DMG SHA-256 above was independently corroborated against the
 The same cask records the arm64 digest, which matches the artifact preserved in
 this repository byte for byte.
 
+### Preservation policy
+
+`research-archives/original/0.18.0/artifacts.json` records all three 0.18.0
+artifacts, each with an explicit `preserved` flag. The macOS arm64 DMG and the
+Windows x64 installer are preserved in Git LFS. The macOS x64 DMG is recorded as
+`preserved: false`: its size, SHA-256 and source URL are committed, but the
+installer itself is not redistributed, so an Intel bootstrap downloads it and
+verifies it against the recorded checksum.
+
+`tests/research-archives.test.mjs` hashes every preserved artifact on each run,
+requires a non-preserved artifact to be genuinely absent, and ties the manifest's
+recorded checksum, size and URL to the descriptors in
+`scripts/lib/mac-targets.mjs`, so the two cannot drift apart.
+
 ### Download path note
 
 Earlier revisions of this file recorded these artifacts under a
@@ -77,7 +91,7 @@ prebuilt binaries with no buildable source in this repository, an Intel package
 cannot be synthesized from the arm64 artifact: the authentic Intel release is a
 hard prerequisite for Intel support.
 
-The repository preserves the original macOS artifact above and the matching
+The repository preserves the original macOS arm64 artifact and the matching
 Windows x64 installer through Git LFS. The Windows artifact identity is:
 
 - Installer URL: `https://downloads.cursor.com/grokbot/stable/win32-x64/0.18.0/Grok_Bot_0.18.0_Setup.exe`

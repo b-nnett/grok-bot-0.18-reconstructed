@@ -214,6 +214,7 @@ npm run source:typecheck  # runtime TypeScript
 npm run frontend:build    # build the readable renderer reconstruction
 npm run package           # build, sign, and verify the macOS app
 npm run verify            # verify an existing packaged app
+npm run arch:audit        # prove every native component matches the target arch
 npm run smoke             # bounded native smoke check
 npm run publication:check # prove a fresh-history export is lossless
 ```
@@ -240,8 +241,10 @@ macOS 15.7.4) to the following extent:
   0.18.0 `darwin-x64` artifact;
 - `npm ci`, `npm run check`, `npm run frontend:build`, `npm run bootstrap`,
   `npm run package`, and `npm run verify` all succeed;
-- `node scripts/audit-package-architecture.mjs` reports every Mach-O component
-  in the package as x86_64, with no arm64-only executable code;
+- the architecture audit, which now runs as part of `npm run package` (and
+  standalone as `npm run arch:audit`), reports every Mach-O component in the
+  package as x86_64 with no arm64-only executable code, and fails the build on
+  any missing root, empty root, or mismatched component;
 - the packaged app is ad-hoc signed, passes `codesign --verify --deep --strict`,
   and launches natively with its full Electron process tree.
 
