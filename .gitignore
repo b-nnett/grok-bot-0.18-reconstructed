@@ -1,4 +1,10 @@
 node_modules/
+
+# Local credentials. Never commit these; the OpenRouter key is read from the
+# environment or the app's secret store at runtime.
+.env
+.env.*
+!.env.example
 /.cache/
 /.build/
 /dist/
