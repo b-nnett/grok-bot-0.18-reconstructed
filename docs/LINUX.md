@@ -30,9 +30,10 @@ retained verbatim in `.cache/linux-runtime` for provenance, but only its
 
 ## Prerequisites
 
+### Building
+
 ```sh
-sudo apt-get install -y p7zip-full imagemagick \
-  libgtk-3-0 libnss3 libgbm1 libsecret-1-0 libnotify4 libasound2t64
+sudo apt-get install -y p7zip-full imagemagick
 ```
 
 - Node.js 26.5.x
@@ -42,6 +43,38 @@ sudo apt-get install -y p7zip-full imagemagick \
 `npm run package:linux` and `npm run start:linux` both run a shared-library
 preflight (`scripts/lib/linux-deps.mjs`) and, on a missing library, print the
 exact `apt-get install` line rather than failing inside the dynamic loader.
+
+### Running
+
+An AppImage bundles Electron but **not** the system GTK/NSS/X11 stack, so a
+machine that has never run an Electron application needs those libraries. A
+normal Ubuntu desktop already has almost all of them; a container, a server, or
+a minimal install does not.
+
+```sh
+sudo apt-get install -y \
+  libglib2.0-0t64 libgtk-3-0t64 libnss3 libnspr4 \
+  libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 \
+  libcairo2 libpango-1.0-0 libcups2t64 libdbus-1-3 libexpat1 \
+  libgbm1 libasound2t64 libxcb1 libxkbcommon0 \
+  libx11-6 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 \
+  libsecret-1-0 libnotify4
+```
+
+This list is verified, not guessed: on a bare `ubuntu:24.04` the packaged binary
+reports 26 unresolved sonames and dies with
+`libglib-2.0.so.0: cannot open shared object file` (exit 127). After installing
+exactly the packages above — and nothing else — `ldd` resolves every linked
+library and the binary runs to Ozone platform initialisation, where it then
+stops only for the expected `Missing X server or $DISPLAY`.
+
+`libsecret-1-0` and `libnotify4` are deliberately included even though `ldd`
+never lists them: `safeStorage` and `Notification` load them with `dlopen` at
+runtime, so a missing one fails later, at the point of use, rather than at
+startup.
+
+Package names are Ubuntu 24.04's. Older releases drop the `t64` suffix
+(`libglib2.0-0`, `libgtk-3-0`, `libasound2`, …).
 
 ## Quick start
 
