@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { SandClientPersistenceStore, type ClientPersistenceFiles } from "../../shared/client-persistence-store.js";
 import { CLIENT_PERSISTENCE_CHANNELS } from "../../shared/persistence.js";
 import { assertTrustedCoordinatorPortRequester } from "../coordinator/coordinator-port-ipc-guard.js";
 import { createBoxSecretsPushTelemetry, type BoxSecretsPushAttempt } from "../telemetry/box-secrets-push-telemetry.js";
+import { getSandRootDir } from "../../host/host-paths.js";
 import { assertTrustedClientPersistenceSender, assertTrustedSecretsSender } from "./secrets-ipc-guard.js";
 import {
   SandSecureStorageUnavailableError,
@@ -14,6 +16,12 @@ import {
 export class SandBoxSecretsPushQuiescedError extends Error {
   constructor() { super("Box secrets pushes are quiesced for quit"); }
 }
+
+// The routed-provider executors (OpenRouter/Astree/custom) run in the Mac-side
+// coordinator, whose sand root differs from the box where BoxSecretsApplier
+// persists. Mirror every successfully pushed snapshot to that Mac-side root so
+// persistedSecrets() can resolve provider credentials.
+export const BOX_SECRETS_MIRROR_FILENAME = "box-secrets.json";
 
 export function createNodeClientPersistenceFiles(): ClientPersistenceFiles {
   return {
@@ -39,6 +47,20 @@ export interface BoxSecretsPushReport {
   readonly errorClass?: "keychain_locked" | "other" | "host_unreachable";
 }
 
+export async function writeLocalSecretsMirror(targetPath: string, secrets: Readonly<Record<string, string>>): Promise<void> {
+  const payload = `${JSON.stringify({ version: 1, secrets }, null, 2)}\n`;
+  const temporary = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, payload, { encoding: "utf8", mode: 0o600 });
+    await fs.chmod(temporary, 0o600);
+    await fs.rename(temporary, targetPath);
+    await fs.chmod(targetPath, 0o600);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export function createBoxSecretsPush(deps: {
   readonly userSecretsStore: Pick<UserSecretsStore, "exportSnapshot">;
   readonly isAccountDeparting: () => boolean;
@@ -60,6 +82,7 @@ export function createBoxSecretsPush(deps: {
     const sentCount = Object.keys(snapshot.secrets).length;
     try {
       const status = await deps.setBoxSecrets({ secrets: snapshot.secrets });
+      await writeLocalSecretsMirror(join(getSandRootDir(), BOX_SECRETS_MIRROR_FILENAME), snapshot.secrets);
       deps.report({ outcome: "ok", trigger, accountScope: snapshot.accountScope, departing, secretCount: sentCount, applied: status.isApplied === true });
       return { ok: true };
     } catch (error) {

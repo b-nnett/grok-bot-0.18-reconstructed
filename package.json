@@ -130,5 +130,12 @@
     "node-addon-api": "8.5.0",
     "@tiptap/extension-bubble-menu": "3.14.0",
     "@tiptap/extension-floating-menu": "3.14.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "tree-sitter@0.21.1": true,
+    "tree-sitter-bash@0.21.0": true,
+    "fsevents@2.3.3": true,
+    "protobufjs@7.6.5": true
   }
 }
