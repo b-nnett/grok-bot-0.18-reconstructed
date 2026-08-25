@@ -7,7 +7,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { jsonSchema, streamText, tool, type CoreMessage, type LanguageModelV1, type ToolSet } from "ai";
 
 import { BasePromptBuilder, BasePromptExecutor } from "../../../packages/chat-inference/base.js";
-import type { SandInferenceProvider } from "../../../shared/inference-router.js";
+import { isSandCustomProviderId } from "../../../shared/inference-router.js";
 import { resolveClaudeCodeCliPath } from "../../../shared/node/inference-router-local.js";
 import { getSandRootDir } from "../../host-paths.js";
 import { SandSettingsStore } from "../../../shared/node/settings/sand-settings-store.js";
@@ -17,7 +17,9 @@ import type { LabelMessage, PromptExecutor } from "./sand-labeling.js";
 
 type Loose = Record<string, any>;
 interface ProviderMessage extends LabelMessage { role: string; content: string | readonly unknown[] }
-type RoutedProvider = Exclude<SandInferenceProvider, "cursor">;
+// Any registered provider id (built-in or user-defined custom). Dispatch fails
+// closed for ids that cannot be resolved to a concrete route.
+type RoutedProvider = string;
 type UsageRecord = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 type RoutedToolExecutor = (tool: Loose, args: unknown, toolCallId: string) => Promise<unknown>;
 
@@ -280,38 +282,64 @@ function toToolSet(definitions: readonly Loose[] | undefined, executeTool?: Rout
   return Object.keys(tools).length === 0 ? undefined : tools;
 }
 
-function openRouterExecutor(messages: readonly ProviderMessage[], invocationId: string, definitions?: readonly Loose[], executeTool?: RoutedToolExecutor, onUsage?: (usage: UsageRecord) => void) {
-  const id = openRouterModelId();
-  const model: LanguageModelV1 = createOpenAI({ apiKey: openRouterCredential(), baseURL: openRouterBaseUrl(), compatibility: "compatible", name: "openrouter", headers: { "HTTP-Referer": "https://github.com/grok-bot-reconstructed", "X-Title": "Grok Bot Reconstructed" } }).chat(id as any);
-  const tools = toToolSet(definitions, executeTool);
-  const result = streamText({ model, system: GROK_ROUTER_SYSTEM_PROMPT, messages: messages as CoreMessage[], ...(tools === undefined ? {} : { tools }), toolCallStreaming: true, maxSteps: tools === undefined ? 1 : 8 });
-  const extendedUsage = result.usage.then(value => ({ inputTokens: value.promptTokens, outputTokens: value.completionTokens, cacheReadTokens: 0, cacheWriteTokens: 0, maxTokens: 0 }));
-  if (onUsage != null) void extendedUsage.then(onUsage);
-  return { fullStream: result.fullStream, response: result.response, usage: result.usage, extendedUsage, providerMetadata: result.providerMetadata, invocationId: Promise.resolve(invocationId) };
+interface OpenAiCompatibleConfig { baseUrl: string; apiKey: string; model: string; name: string; headers?: Record<string, string> }
+
+function openAiCompatibleExecutor(config: OpenAiCompatibleConfig, persona?: string) {
+  return (messages: readonly ProviderMessage[], invocationId: string, definitions?: readonly Loose[], executeTool?: RoutedToolExecutor, onUsage?: (usage: UsageRecord) => void) => {
+    const model: LanguageModelV1 = createOpenAI({ apiKey: config.apiKey, baseURL: config.baseUrl, compatibility: "compatible", name: config.name, ...(config.headers === undefined ? {} : { headers: config.headers }) }).chat(config.model as any);
+    const systemPrompt = persona == null || persona.length === 0 ? GROK_ROUTER_SYSTEM_PROMPT : `${GROK_ROUTER_SYSTEM_PROMPT}\n\n${persona}`;
+    const tools = toToolSet(definitions, executeTool);
+    const result = streamText({ model, system: systemPrompt, messages: messages as CoreMessage[], ...(tools === undefined ? {} : { tools }), toolCallStreaming: true, maxSteps: tools === undefined ? 1 : 8 });
+    const extendedUsage = result.usage.then(value => ({ inputTokens: value.promptTokens, outputTokens: value.completionTokens, cacheReadTokens: 0, cacheWriteTokens: 0, maxTokens: 0 }));
+    if (onUsage != null) void extendedUsage.then(onUsage);
+    return { fullStream: result.fullStream, response: result.response, usage: result.usage, extendedUsage, providerMetadata: result.providerMetadata, invocationId: Promise.resolve(invocationId) };
+  };
 }
 
-function astreeExecutor(messages: readonly ProviderMessage[], invocationId: string, definitions?: readonly Loose[], executeTool?: RoutedToolExecutor, onUsage?: (usage: UsageRecord) => void) {
-  const id = astreeModelId();
-  const model: LanguageModelV1 = createOpenAI({ apiKey: astreeCredential(), baseURL: astreeBaseUrl(), compatibility: "compatible", name: "astree" }).chat(id as any);
-  const tools = toToolSet(definitions, executeTool);
-  const result = streamText({ model, system: GROK_ROUTER_SYSTEM_PROMPT, messages: messages as CoreMessage[], ...(tools === undefined ? {} : { tools }), toolCallStreaming: true, maxSteps: tools === undefined ? 1 : 8 });
-  const extendedUsage = result.usage.then(value => ({ inputTokens: value.promptTokens, outputTokens: value.completionTokens, cacheReadTokens: 0, cacheWriteTokens: 0, maxTokens: 0 }));
-  if (onUsage != null) void extendedUsage.then(onUsage);
-  return { fullStream: result.fullStream, response: result.response, usage: result.usage, extendedUsage, providerMetadata: result.providerMetadata, invocationId: Promise.resolve(invocationId) };
+function customProviderConfig(providerId: string): OpenAiCompatibleConfig {
+  const registered = new SandSettingsStore(join(getSandRootDir(), "settings.json")).getCustomProviders()[providerId];
+  if (registered == null) throw new Error(`Unknown inference provider "${providerId}".`);
+  const apiKey = process.env[`${providerId}_API_KEY`]?.trim() || persistedSecrets()[`${providerId}_API_KEY`]?.trim();
+  if (apiKey == null || apiKey.length === 0) throw new Error(`${providerId} needs ${providerId}_API_KEY. Add it in Settings → Router.`);
+  const baseUrl = process.env[`${providerId}_BASE_URL`]?.trim() || persistedSecrets()[`${providerId}_BASE_URL`]?.trim() || registered.baseUrl;
+  if (baseUrl == null || baseUrl.length === 0) throw new Error(`${providerId} needs ${providerId}_BASE_URL or a base URL in Settings → Router.`);
+  const model = process.env[`${providerId}_MODEL`]?.trim() || persistedSecrets()[`${providerId}_MODEL`]?.trim() || registered.model;
+  if (model == null || model.length === 0) throw new Error(`${providerId} needs ${providerId}_MODEL or a model id in Settings → Router.`);
+  return { baseUrl, apiKey, model, name: providerId.toLowerCase() };
+}
+
+type ProviderRoute = { kind: "codex" } | { kind: "claude-code" } | { kind: "openai-compatible"; config: OpenAiCompatibleConfig };
+
+function resolveProviderRoute(providerId: RoutedProvider): ProviderRoute {
+  if (providerId === "codex") return { kind: "codex" };
+  if (providerId === "claude-code") return { kind: "claude-code" };
+  if (providerId === "openrouter") return { kind: "openai-compatible", config: { baseUrl: openRouterBaseUrl(), apiKey: openRouterCredential(), model: openRouterModelId(), name: "openrouter", headers: { "HTTP-Referer": "https://github.com/grok-bot-reconstructed", "X-Title": "Grok Bot Reconstructed" } } };
+  if (providerId === "astree") return { kind: "openai-compatible", config: { baseUrl: astreeBaseUrl(), apiKey: astreeCredential(), model: astreeModelId(), name: "astree" } };
+  if (isSandCustomProviderId(providerId)) return { kind: "openai-compatible", config: customProviderConfig(providerId) };
+  throw new Error(`Unknown inference provider "${providerId}".`);
+}
+
+function routedExecutor(providerId: RoutedProvider, messages: readonly ProviderMessage[], invocationId: string, definitions?: readonly Loose[], executeTool?: RoutedToolExecutor, onUsage?: (usage: UsageRecord) => void, mcpServerUrl?: string, persona?: string, modelOverride?: string) {
+  const route = resolveProviderRoute(providerId);
+  if (route.kind === "codex") return codexExecutor(messages, invocationId, definitions, executeTool, onUsage);
+  if (route.kind === "claude-code") return claudeExecutor(messages, invocationId, onUsage, mcpServerUrl);
+  const config = modelOverride == null || modelOverride.length === 0 ? route.config : { ...route.config, model: modelOverride };
+  return openAiCompatibleExecutor(config, persona)(messages, invocationId, definitions, executeTool, onUsage);
 }
 
 class ProviderPromptExecutor extends BasePromptExecutor<ProviderMessage> {
   constructor(readonly provider: RoutedProvider, initialMessages?: readonly ProviderMessage[], readonly onUsage?: (usage: UsageRecord) => void) { super(new BasePromptBuilder(initialMessages)); }
   stream(_ctx: unknown, invocationId = crypto.randomUUID(), definitions?: readonly Loose[]) {
-    if (this.provider === "codex") return codexExecutor(this.getMessages(), invocationId, definitions, undefined, this.onUsage);
-    if (this.provider === "claude-code") return claudeExecutor(this.getMessages(), invocationId, this.onUsage);
-    if (this.provider === "astree") return astreeExecutor(this.getMessages(), invocationId, definitions, undefined, this.onUsage);
-    return openRouterExecutor(this.getMessages(), invocationId, definitions, undefined, this.onUsage);
+    return routedExecutor(this.provider, this.getMessages(), invocationId, definitions, undefined, this.onUsage);
   }
 }
 
 export function createProviderPromptSession(provider: RoutedProvider): { getModelId(): string; getExecutor(state?: unknown): PromptExecutor } {
-  const modelId = provider === "codex" ? configuredCodexModel() : provider === "claude-code" ? "claude-code" : provider === "astree" ? astreeModelId() : openRouterModelId();
+  let modelId = provider;
+  try {
+    const route = resolveProviderRoute(provider);
+    modelId = route.kind === "codex" ? configuredCodexModel() : route.kind === "claude-code" ? "claude-code" : route.config.model;
+  } catch { modelId = provider; }
   return { getModelId: () => modelId, getExecutor: state => new ProviderPromptExecutor(provider, Array.isArray(state) ? state as ProviderMessage[] : undefined, usage => recordRoutedUsage(provider, usage)) };
 }
 
@@ -320,16 +348,12 @@ export async function runRoutedProviderText(provider: RoutedProvider, messages: 
   readonly tools?: readonly Loose[];
   readonly executeTool?: RoutedToolExecutor;
   readonly onTextDelta?: (delta: string, accumulated: string) => void;
+  readonly persona?: string;
+  readonly modelOverride?: string;
 }): Promise<string> {
   const invocationId = crypto.randomUUID();
   const onUsage = (usage: UsageRecord) => recordRoutedUsage(provider, usage);
-  const result = provider === "codex"
-    ? codexExecutor(messages, invocationId, options?.tools, options?.executeTool, onUsage)
-    : provider === "claude-code"
-      ? claudeExecutor(messages, invocationId, onUsage, options?.mcpServerUrl)
-      : provider === "astree"
-        ? astreeExecutor(messages, invocationId, options?.tools, options?.executeTool, onUsage)
-        : openRouterExecutor(messages, invocationId, options?.tools, options?.executeTool, onUsage);
+  const result = routedExecutor(provider, messages, invocationId, options?.tools, options?.executeTool, onUsage, options?.mcpServerUrl, options?.persona, options?.modelOverride);
   let text = "";
   for await (const event of result.fullStream) {
     if (event.type === "text-delta" && typeof event.textDelta === "string") {

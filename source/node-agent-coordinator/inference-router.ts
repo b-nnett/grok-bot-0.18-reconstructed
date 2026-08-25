@@ -3,12 +3,12 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { runRoutedProviderText } from "../host/extensions/inference/provider-session.js";
-import type { SandInferenceProvider } from "../shared/inference-router.js";
+import { isSandCustomProviderId } from "../shared/inference-router.js";
 import { SandSettingsStore } from "../shared/node/settings/sand-settings-store.js";
 import { createRoutedMcpBridge } from "./routed-mcp-bridge.js";
 
 type StoredEntry = {
-  readonly provider: Exclude<SandInferenceProvider, "cursor">;
+  readonly provider: string;
   readonly role: "user" | "assistant";
   readonly content: string;
   readonly richText?: string;
@@ -34,7 +34,7 @@ export function parseInferenceRouterTranscriptStore(value: unknown): Store {
     const entries: StoredEntry[] = [];
     for (const raw of rawEntries) {
       const row = asRecord(raw);
-      if (row == null || !["codex", "claude-code", "openrouter", "astree"].includes(String(row.provider)) || !["user", "assistant"].includes(String(row.role)) || typeof row.content !== "string" || typeof row.id !== "string" || typeof row.timestampMs !== "number" || (row.clientNonce !== undefined && typeof row.clientNonce !== "string") || (row.richText !== undefined && typeof row.richText !== "string")) continue;
+      if (row == null || (!["codex", "claude-code", "openrouter", "astree"].includes(String(row.provider)) && !isSandCustomProviderId(String(row.provider))) || !["user", "assistant"].includes(String(row.role)) || typeof row.content !== "string" || typeof row.id !== "string" || typeof row.timestampMs !== "number" || (row.clientNonce !== undefined && typeof row.clientNonce !== "string") || (row.richText !== undefined && typeof row.richText !== "string")) continue;
       if (row.reactions !== undefined && (!Array.isArray(row.reactions) || row.reactions.some(reaction => asRecord(reaction) == null || typeof asRecord(reaction)!.emoji !== "string" || typeof asRecord(reaction)!.by !== "string"))) continue;
       entries.push(row as unknown as StoredEntry);
     }
@@ -47,6 +47,27 @@ export function projectInferenceRouterTranscriptEntry(entry: StoredEntry): Recor
   return entry.role === "user"
     ? { kind: "message", id: entry.id, role: "user", content: entry.content, ...(entry.richText === undefined ? {} : { richText: entry.richText }), isStreaming: false, timestampMs: entry.timestampMs, ...(entry.clientNonce === undefined ? {} : { clientNonce: entry.clientNonce }), ...(entry.reactions === undefined ? {} : { reactions: entry.reactions }) }
     : { kind: "send-message", id: entry.id, message: { type: "text", content: entry.content }, timestampMs: entry.timestampMs, ...(entry.reactions === undefined ? {} : { reactions: entry.reactions }) };
+}
+
+const AGENT_MODEL_TAG = /\[model:([A-Za-z0-9._/-]+)\]/;
+
+async function resolveAgentPersona(dispatchRemote: (method: string, args: unknown) => Promise<unknown>, agentId: string): Promise<{ persona?: string; modelOverride?: string }> {
+  if (agentId.length === 0) return {};
+  let name = "";
+  let description = "";
+  try {
+    const roster = await dispatchRemote("listAgents", {});
+    const row = Array.isArray(roster) ? asRecord(roster.find(entry => asRecord(entry)?.id === agentId)) : null;
+    if (row == null) return {};
+    name = typeof row.name === "string" ? row.name : "";
+    description = typeof row.description === "string" ? row.description : "";
+  } catch { return {}; }
+  const tag = AGENT_MODEL_TAG.exec(description);
+  const modelOverride = tag?.[1];
+  if (tag != null) description = description.replace(new RegExp(AGENT_MODEL_TAG.source, "gi"), " ").replace(/[ \t]{2,}/g, " ").trim();
+  if (name.length === 0 && description.length === 0) return {};
+  const persona = `# Ton identité\nTu es « ${name || "assistant"} », un profil distinct de Grok Bot. Le reste de cette section est ta fiche de rôle : applique-la strictement.\n${description}`.trim();
+  return { persona, ...(modelOverride === undefined ? {} : { modelOverride }) };
 }
 
 export function createCoordinatorInferenceRouter(options: {
@@ -118,7 +139,7 @@ export function createCoordinatorInferenceRouter(options: {
     await persist({ schemaVersion: 2, agents: { ...current.agents, [agentId]: nextEntries } });
     return projectInferenceRouterTranscriptEntry(updated);
   };
-  const execute = async (provider: Exclude<SandInferenceProvider, "cursor">, args: Record<string, unknown>) => {
+  const execute = async (provider: string, args: Record<string, unknown>) => {
     const agentId = typeof args.agentId === "string" ? args.agentId : "";
     const prompt = typeof args.prompt === "string" ? args.prompt : "";
     const richText = typeof args.richText === "string" ? args.richText : undefined;
@@ -163,6 +184,7 @@ export function createCoordinatorInferenceRouter(options: {
       listTools: () => options.dispatchRemote("listRoutedMcpTools", {}),
       callTool: tool => options.dispatchRemote("executeRoutedMcpTool", { ...tool, agentId }),
     }) : null;
+    const { persona, modelOverride } = await resolveAgentPersona(options.dispatchRemote, agentId);
     const directTools = bridge == null ? await options.dispatchRemote("listRoutedMcpTools", {}) : undefined;
     const tools = Array.isArray(directTools) ? directTools as Record<string, any>[] : undefined;
     const onTextDelta = (_delta: string, accumulated: string) => emitAssistant(accumulated, true);
@@ -177,6 +199,8 @@ export function createCoordinatorInferenceRouter(options: {
         agentId,
       }),
       onTextDelta,
+      ...(persona === undefined ? {} : { persona }),
+      ...(modelOverride === undefined ? {} : { modelOverride }),
     } : { mcpServerUrl: bridge.url, onTextDelta }); }
     finally { endActivity(); await bridge?.close(); }
     await append(agentId, [{ provider, role: "assistant", content, id: assistantId, timestampMs: assistantTimestampMs }]);
@@ -185,7 +209,7 @@ export function createCoordinatorInferenceRouter(options: {
   };
 
   return {
-    provider(): SandInferenceProvider { return settings.getInferenceProvider(); },
+    provider(): string { return settings.getInferenceProvider(); },
     async dispatch(method: string, args: unknown): Promise<{ handled: boolean; value?: unknown }> {
       const provider = settings.getInferenceProvider();
       if (method === "reactToMessage") {
