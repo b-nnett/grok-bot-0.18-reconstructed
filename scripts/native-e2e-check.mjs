@@ -26,8 +26,15 @@ export const REQUIRED_PACKAGED_ARTIFACTS = Object.freeze([
   "dist/node-agent-coordinator/main.cjs",
   "dist/host/host-main.cjs",
   "dist/local-exec-daemon/main.cjs",
-  "dist/renderer/index.html",
+  "dist/renderer/index.html"
+]);
+
+export const REQUIRED_CLEAN_RENDERER_ARTIFACTS = Object.freeze([
   "dist/renderer/renderer-source-provenance.json"
+]);
+
+export const REQUIRED_ARTIFACT_RENDERER_ARTIFACTS = Object.freeze([
+  "dist/renderer-artifact-provenance.json"
 ]);
 
 export const PRODUCTION_ENTRYPOINTS = Object.freeze({
@@ -334,6 +341,45 @@ function artifactProvenance(manifest, role, artifact) {
   };
 }
 
+export async function classifyArtifactRendererEntry({ readArtifact, rendererArtifact, rendererBytes }) {
+  const relative = rendererArtifact.startsWith("dist/renderer/") ? rendererArtifact.slice("dist/renderer/".length) : null;
+  if (relative == null) return { status: "fail", detail: `${rendererArtifact}: renderer entry escapes the packaged renderer root` };
+  let provenance;
+  try { provenance = JSON.parse((await readArtifact("dist/renderer-artifact-provenance.json")).toString("utf8")); }
+  catch { return { status: "fail", detail: `${rendererArtifact}: checksum-pinned renderer has no packaged provenance inventory` }; }
+  if (provenance?.mode !== "checksum-pinned-artifact-runtime" || !Array.isArray(provenance.files)) {
+    return { status: "fail", detail: `${rendererArtifact}: checksum-pinned renderer provenance contract is invalid` };
+  }
+  const record = provenance.files.find((entry) => entry?.path === relative);
+  if (record == null) return { status: "fail", detail: `${rendererArtifact}: renderer entry is absent from the checksum inventory` };
+  let extension = null;
+  try {
+    const parsed = JSON.parse((await readArtifact("dist/renderer-router-extension.json")).toString("utf8"));
+    if (parsed?.schemaVersion !== 1 || parsed?.mode !== "original-renderer-settings-extension" || !Array.isArray(parsed.chunks)) {
+      return { status: "fail", detail: `${rendererArtifact}: renderer settings extension provenance contract is invalid` };
+    }
+    extension = parsed.chunks.find((chunk) => chunk?.path === rendererArtifact) ?? null;
+  } catch (error) {
+    if (!(error instanceof Error) || !/not found in archive|Cannot find|ENOENT/.test(error.message)) {
+      return { status: "fail", detail: `${rendererArtifact}: renderer settings extension provenance is unreadable` };
+    }
+  }
+  if (extension != null && (extension.original?.bytes !== record.bytes || extension.original?.sha256 !== record.sha256)) {
+    return { status: "fail", detail: `${rendererArtifact}: renderer settings extension is not anchored to the shipped chunk` };
+  }
+  const expected = extension?.patched ?? record;
+  const hash = sha256(rendererBytes);
+  if (rendererBytes.byteLength !== expected.bytes || hash !== expected.sha256) {
+    return { status: "fail", detail: `${rendererArtifact}: checksum-pinned renderer drift (expected ${expected.sha256}, found ${hash})` };
+  }
+  return {
+    status: "pass",
+    detail: extension == null
+      ? `Renderer index resolves the checksum-pinned shipped bundle ${rendererArtifact}`
+      : `Renderer index resolves the checksum-pinned shipped bundle ${rendererArtifact} with the verified Router settings extension`
+  };
+}
+
 export async function verifyEntrypointGraph({ readArtifact, immutableRoot, sourceRoot, provenanceManifest }) {
   const diagnostics = [];
   let manifest = provenanceManifest;
@@ -366,6 +412,10 @@ export async function verifyEntrypointGraph({ readArtifact, immutableRoot, sourc
         continue;
       }
       const provenance = artifactProvenance(manifest, role, rendererArtifact);
+      if (provenance.mode === "checksum-pinned-artifact-runtime") {
+        diagnostics.push({ check: "entrypoint:renderer", ...await classifyArtifactRendererEntry({ readArtifact, rendererArtifact, rendererBytes }) });
+        continue;
+      }
       let rendererRuntimeProvenance = null;
       try { rendererRuntimeProvenance = JSON.parse((await readArtifact("dist/renderer/renderer-source-provenance.json")).toString("utf8")); }
       catch {}
@@ -476,11 +526,29 @@ export async function openPackagedPayload(input) {
   };
 }
 
+export async function packagedRendererMode(payload) {
+  for (const candidate of ["dist/reconstruction-build.json", "dist/runtime-composition-audit.json"]) {
+    try {
+      const manifest = JSON.parse((await payload.read(candidate)).toString("utf8"));
+      const renderer = manifest?.runtimeComposition?.find?.((entry) => entry?.runtime === "renderer");
+      if (typeof renderer?.mode === "string") return renderer.mode;
+    } catch {
+      // A packaged payload without this manifest is classified by the next candidate.
+    }
+  }
+  return null;
+}
+
 export async function inspectPackagedArtifacts(payload) {
   const listing = new Set(await payload.list());
-  const diagnostics = REQUIRED_PACKAGED_ARTIFACTS.map((required) => listing.has(required)
-    ? { check: `artifact:${required}`, status: "pass", detail: "present" }
-    : { check: `artifact:${required}`, status: "fail", detail: `Missing required packaged artifact ${required}` });
+  const rendererMode = await packagedRendererMode(payload);
+  const required = [
+    ...REQUIRED_PACKAGED_ARTIFACTS,
+    ...(rendererMode === "checksum-pinned-artifact-runtime" ? REQUIRED_ARTIFACT_RENDERER_ARTIFACTS : REQUIRED_CLEAN_RENDERER_ARTIFACTS)
+  ];
+  const diagnostics = required.map((artifact) => listing.has(artifact)
+    ? { check: `artifact:${artifact}`, status: "pass", detail: "present" }
+    : { check: `artifact:${artifact}`, status: "fail", detail: `Missing required packaged artifact ${artifact}` });
   try {
     const packageJson = JSON.parse((await payload.read("package.json")).toString("utf8"));
     diagnostics.push(packageJson.main === PRODUCTION_ENTRYPOINTS.main
