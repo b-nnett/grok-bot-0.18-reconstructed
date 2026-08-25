@@ -266,6 +266,8 @@ export function createDesktopPreloadBridge(options: {
       setCustomProviders: (providers: unknown) => edge("setCustomProviders", { providers }),
       getBoxRuntime: () => edge("getBoxRuntime"),
       setBoxRuntime: (mode: string) => edge("setBoxRuntime", { mode }),
+      getCustomBoxDestination: () => edge("getCustomBoxDestination"),
+      setCustomBoxDestination: (config: unknown, token: string) => edge("setCustomBoxDestination", { config, token }),
       clientPersistence: {
         read: (key: string) => ipc.invoke(CLIENT_PERSISTENCE_CHANNELS.read, { key }),
         async write(key: string, value: string) { await ipc.invoke(CLIENT_PERSISTENCE_CHANNELS.write, { key, value }); },

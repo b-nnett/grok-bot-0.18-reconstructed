@@ -70,6 +70,8 @@ export const MAIN_METHOD_TABLE = {
   setCustomProviders: { args: "object" },
   getBoxRuntime: { args: "none" },
   setBoxRuntime: { args: "object" },
+  getCustomBoxDestination: { args: "none" },
+  setCustomBoxDestination: { args: "object" },
   transcribeAudio: { args: "object" },
   getCursorAuthStatus: { args: "none" },
   loginCursor: { args: "none" },

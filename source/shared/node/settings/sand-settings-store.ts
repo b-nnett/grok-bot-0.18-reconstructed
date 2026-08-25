@@ -10,7 +10,7 @@ import { SidebarSections, type SidebarSection } from "../../sidebar-sections.js"
 import { coerceToEnabledTrack, isSandUpdateTrack, type SandUpdateTrack } from "../../update-track.js";
 import { isSandAgentModelSelection, type SandAgentModelSelection } from "../../agents/sand-agent-model.js";
 import { emptySandInferenceRouterUsage, isRegisteredInferenceProvider, isSandCustomProviderId, isSandInferenceProvider, normalizeSandCustomProviders, type SandCustomProviderConfig, type SandInferenceRouterUsage } from "../../inference-router.js";
-import { DEFAULT_SAND_BOX_RUNTIME, isSandBoxRuntime, type SandBoxRuntime } from "../../box-runtime.js";
+import { DEFAULT_SAND_BOX_RUNTIME, isSandBoxRuntime, isSandCustomGatewayDestination, type SandBoxRuntime, type SandCustomGatewayDestination } from "../../box-runtime.js";
 
 export const SETTINGS_VERSION = 1;
 export const SAND_DOWNGRADE_MAX_FAST_MIGRATION_ID = "downgrade-persisted-max-fast";
@@ -18,6 +18,10 @@ export const SAND_SETTINGS_MIGRATION_IDS = [SAND_DOWNGRADE_MAX_FAST_MIGRATION_ID
 
 type StringMap = Record<string, string>;
 type StringListMap = Record<string, string[]>;
+export interface SandCustomBoxDestination {
+  gatewayUrl: string;
+  ssh: { host: string; port: number; user: string; passwordOrKeyPath: string };
+}
 export interface SandStoredSettings {
   version: 1; mcpBoxServers: string[]; autoUpdateWhenIdleOptIn: boolean; egressTunnelEnabled: boolean; webauthnProxyEnabled: boolean;
   mcpCustomInstructions: StringMap; mcpCustomInstructionsByServerId: StringMap; mcpDisabledToolsByServerId: StringListMap;
@@ -28,7 +32,8 @@ export interface SandStoredSettings {
   localToolPermission?: SandLocalToolPermission; localToolPermissionCeiling?: SandLocalToolPermission;
   inferenceProvider?: string; inferenceRouterUsage?: SandInferenceRouterUsage;
   customProviders?: Record<string, SandCustomProviderConfig>;
-  boxRuntime?: SandBoxRuntime;
+  boxRuntime?: SandBoxRuntime; customGatewayDestination?: SandCustomGatewayDestination;
+  customBoxDestination?: SandCustomBoxDestination;
   mcpCustomInstructionsAccountScope?: string; pinnedAgentIds?: string[]; sidebarSections?: SidebarSection[];
 }
 
@@ -38,6 +43,15 @@ export function emptySettings(): SandStoredSettings {
 
 function stringMap(value: unknown): StringMap { const result: StringMap = {}; if (typeof value !== "object" || value == null || Array.isArray(value)) return result; for (const [key, item] of Object.entries(value)) if (typeof item === "string") result[key] = item; return result; }
 function stringArray(value: unknown): string[] { return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []; }
+export function normalizeSandCustomBoxDestination(value: unknown): SandCustomBoxDestination | null {
+  if (typeof value !== "object" || value == null || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const ssh = typeof raw.ssh === "object" && raw.ssh != null && !Array.isArray(raw.ssh) ? raw.ssh as Record<string, unknown> : null;
+  if (typeof raw.gatewayUrl !== "string" || typeof ssh?.host !== "string" || typeof ssh?.user !== "string" || typeof ssh?.passwordOrKeyPath !== "string" || !Number.isSafeInteger(ssh.port) || (ssh.port as number) < 1 || (ssh.port as number) > 65535) return null;
+  const gatewayUrl = raw.gatewayUrl.trim(), host = ssh.host.trim(), user = ssh.user.trim(), passwordOrKeyPath = ssh.passwordOrKeyPath;
+  if (gatewayUrl.length === 0 || host.length === 0 || user.length === 0 || passwordOrKeyPath.length === 0) return null;
+  return { gatewayUrl, ssh: { host, port: ssh.port as number, user, passwordOrKeyPath } };
+}
 function normalizeCustomInstructions(raw: StringMap): StringMap { const normalized: StringMap = {}; for (const [name, value] of Object.entries(raw)) { const clamped = clampMcpCustomInstruction(value); if (clamped.trim().length > 0) normalized[name] = clamped; else if (getDefaultMcpCustomInstruction(name).length > 0) normalized[name] = ""; } return normalized; }
 function normalizeCustomInstructionsByServerId(raw: StringMap): StringMap { const normalized: StringMap = {}; for (const [id, value] of Object.entries(raw)) if (/^[1-9]\d*$/.test(id)) normalized[id] = clampMcpCustomInstruction(value); return normalized; }
 function normalizeDisabledToolsByServerId(raw: unknown): StringListMap { const normalized: StringListMap = {}; if (typeof raw !== "object" || raw == null || Array.isArray(raw)) return normalized; for (const [id, value] of Object.entries(raw)) { if (!/^[1-9]\d*$/.test(id)) continue; const tools = [...new Set(stringArray(value).filter((name) => name.length > 0))]; if (tools.length > 0) normalized[id] = tools; } return normalized; }
@@ -74,6 +88,9 @@ function parseSettings(value: unknown): SandStoredSettings | null {
   if (customProviders != null) result.customProviders = customProviders;
   if (isRegisteredInferenceProvider(raw.inferenceProvider, customProviders != null ? Object.keys(customProviders) : [])) result.inferenceProvider = raw.inferenceProvider as string;
   if (isSandBoxRuntime(raw.boxRuntime)) result.boxRuntime = raw.boxRuntime;
+  if (isSandCustomGatewayDestination(raw.customGatewayDestination)) result.customGatewayDestination = { url: new URL(raw.customGatewayDestination.url).toString() };
+  const customBoxDestination = normalizeSandCustomBoxDestination(raw.customBoxDestination);
+  if (customBoxDestination != null) result.customBoxDestination = customBoxDestination;
   if (typeof raw.inferenceRouterUsage === "object" && raw.inferenceRouterUsage != null && !Array.isArray(raw.inferenceRouterUsage)) {
     const usage = emptySandInferenceRouterUsage();
     const rawProviders = (raw.inferenceRouterUsage as { providers?: unknown }).providers;
@@ -117,6 +134,10 @@ export class SandSettingsStore {
   setThemePreference(value: SandThemePreference): void { this.update((s) => ({ ...s, themePreference: value })); }
   getBoxRuntime(): SandBoxRuntime { return this.load().boxRuntime ?? DEFAULT_SAND_BOX_RUNTIME; }
   setBoxRuntime(value: SandBoxRuntime): void { this.update((s) => ({ ...s, boxRuntime: value })); }
+  getCustomGatewayDestination(): SandCustomGatewayDestination | undefined { const destination = this.load().customGatewayDestination; return destination == null ? undefined : { ...destination }; }
+  setCustomGatewayDestination(destination: SandCustomGatewayDestination | undefined): void { this.update((s) => destination == null ? (() => { const { customGatewayDestination: _old, ...rest } = s; return rest; })() : { ...s, customGatewayDestination: { url: destination.url } }); }
+  getCustomBoxDestination(): SandCustomBoxDestination | null { return this.load().customBoxDestination ?? null; }
+  setCustomBoxDestination(value: unknown): void { const normalized = normalizeSandCustomBoxDestination(value); if (normalized == null) throw new Error("Invalid computer destination configuration."); this.update((s) => ({ ...s, customBoxDestination: normalized })); }
   getEgressTunnelEnabled(): boolean { return this.load().egressTunnelEnabled; }
   setEgressTunnelEnabled(value: boolean): void { this.update((s) => ({ ...s, egressTunnelEnabled: value })); }
   getWebauthnProxyEnabled(): boolean { return this.load().webauthnProxyEnabled; }

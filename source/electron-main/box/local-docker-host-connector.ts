@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { SandSettingsStore } from "../../shared/node/settings/sand-settings-store.js";
 import type { RecreateResult } from "./box-recreate-commands.js";
 import type { SandRemoteHostConnector } from "./box-host-connector.js";
+import { buildConnection } from "./box-host-connector.js";
 import type { GatewayConnection } from "./gateway-descriptor-cache.js";
 
 export const LOCAL_DOCKER_BOX_IMAGE = "public.ecr.aws/k0i0n2g5/cursorenvironments/universal:sand-box-latest";
@@ -17,6 +18,7 @@ export const LOCAL_DOCKER_OWNER_LABEL = "com.grok-bot.local-vm=1";
 export const LOCAL_DOCKER_SCHEMA_VERSION = "6";
 const READY_TIMEOUT_MS = 180_000;
 const OPTIONAL_CREDENTIAL_TIMEOUT_MS = 3_000;
+export const CUSTOM_GATEWAY_TOKEN_ENV = "SAND_CUSTOM_GATEWAY_TOKEN";
 
 export interface LocalDockerStatus {
   readonly available: boolean;
@@ -231,6 +233,13 @@ export function createSettingsRoutedHostConnector(
   remote: SandRemoteHostConnector,
   settings: SandSettingsStore,
 ): SandRemoteHostConnector {
+  const customConnect = async (): Promise<GatewayConnection> => {
+    const destination = settings.getCustomGatewayDestination();
+    if (destination == null) throw new Error("Custom box runtime is selected, but no gateway destination is configured.");
+    const token = process.env[CUSTOM_GATEWAY_TOKEN_ENV]?.trim() ?? "";
+    if (token.length === 0) throw new Error(`${CUSTOM_GATEWAY_TOKEN_ENV} is not set.`);
+    return buildConnection(destination.url, token, "");
+  };
   const localConnect = (): Promise<GatewayConnection> => {
     if (ensureInFlight == null) ensureInFlight = (async () => {
       const issued = remote.issueInferenceCredential == null ? undefined : await Promise.race([
@@ -242,7 +251,7 @@ export function createSettingsRoutedHostConnector(
     return ensureInFlight;
   };
   return {
-    connect: async () => settings.getBoxRuntime() === "local-docker" ? await localConnect() : await remote.connect(),
+    connect: async () => settings.getBoxRuntime() === "local-docker" ? await localConnect() : settings.getBoxRuntime() === "custom" ? await customConnect() : await remote.connect(),
     ...(remote.issueLocalExecDaemonCredential == null ? {} : { issueLocalExecDaemonCredential: remote.issueLocalExecDaemonCredential.bind(remote) }),
     ...(remote.issueInferenceCredential == null ? {} : { issueInferenceCredential: remote.issueInferenceCredential.bind(remote) }),
     recreate: async (args): Promise<RecreateResult> => {
