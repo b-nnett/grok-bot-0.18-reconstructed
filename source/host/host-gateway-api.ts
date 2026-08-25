@@ -207,7 +207,8 @@ export function createHostGatewayApi(
         traceparent: args.traceparent,
         enterEpochMs: args.enterEpochMs,
         composedAtMs: args.composedAtMs,
-        awaitTurn: process.env[DISABLE_SEND_ACCEPT_RETURN_ENV] === "1"
+        modelPromptOverride: args.modelPromptOverride,
+        awaitTurn: args.awaitTurn === true || process.env[DISABLE_SEND_ACCEPT_RETURN_ENV] === "1"
       });
       return { accepted: true };
     },

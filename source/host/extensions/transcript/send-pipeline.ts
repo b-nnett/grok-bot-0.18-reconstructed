@@ -60,6 +60,7 @@ export interface SendPromptOptions {
   readonly directAddressedAcceptance?: boolean;
   readonly composedAtMs?: number;
   readonly enterEpochMs?: number;
+  readonly modelPromptOverride?: string;
 }
 
 export interface EchoEntry {
@@ -152,6 +153,9 @@ export class SendPipeline {
     acceptance?: { digest: string },
   ): Promise<void> {
     const trimmedPrompt = prompt.trim();
+    const modelPrompt = typeof options.modelPromptOverride === "string" && options.modelPromptOverride.trim().length > 0
+      ? options.modelPromptOverride.trim()
+      : trimmedPrompt;
     const attachmentPaths = Array.isArray(options.attachmentPaths)
       ? options.attachmentPaths.filter(
           (path): path is string => typeof path === "string",
@@ -415,7 +419,7 @@ export class SendPipeline {
       await dispatchUserTurn({
         tm: this.tm,
         session,
-        trimmedPrompt,
+        trimmedPrompt: modelPrompt,
         ...(options.richText == null ? {} : { richText: options.richText }),
         ...(options.composedAtMs == null
           ? {}

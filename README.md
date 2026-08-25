@@ -115,6 +115,14 @@ The container:
 Docker Desktop, or another compatible local Docker daemon, must be running.
 Remote mode remains the default.
 
+### Local Agent API
+
+When the local Docker VM is enabled, the authenticated loopback gateway exposes
+OpenAI-compatible Responses and Chat Completions routes backed by persistent
+Grok Bot Agents. These requests retain durable transcripts, tools, plugins,
+computer use, memory, and the Docker workspace. See
+[docs/grok-agent-api.md](docs/grok-agent-api.md) for routes and examples.
+
 ## Requirements
 
 - macOS on Apple Silicon

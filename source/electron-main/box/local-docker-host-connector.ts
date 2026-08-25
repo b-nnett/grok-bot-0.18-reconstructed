@@ -234,7 +234,7 @@ export function createSettingsRoutedHostConnector(
   const localConnect = (): Promise<GatewayConnection> => {
     if (ensureInFlight == null) ensureInFlight = (async () => {
       const issued = remote.issueInferenceCredential == null ? undefined : await Promise.race([
-        remote.issueInferenceCredential(),
+        Promise.resolve(remote.issueInferenceCredential()).catch(() => undefined),
         new Promise<undefined>((resolve) => setTimeout(resolve, OPTIONAL_CREDENTIAL_TIMEOUT_MS)),
       ]);
       return await ensureLocalDockerBox(settings.settingsPath, issued);
