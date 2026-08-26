@@ -1,7 +1,9 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
+import { BOX_SECRETS_FILENAME, persistBoxSecretsSnapshot } from "../../shared/node/box-secrets-store.js";
 import { SandClientPersistenceStore, type ClientPersistenceFiles } from "../../shared/client-persistence-store.js";
 import { CLIENT_PERSISTENCE_CHANNELS } from "../../shared/persistence.js";
+import { getSandRootDir } from "../../host/host-paths.js";
 import { assertTrustedCoordinatorPortRequester } from "../coordinator/coordinator-port-ipc-guard.js";
 import { createBoxSecretsPushTelemetry, type BoxSecretsPushAttempt } from "../telemetry/box-secrets-push-telemetry.js";
 import { assertTrustedClientPersistenceSender, assertTrustedSecretsSender } from "./secrets-ipc-guard.js";
@@ -44,6 +46,7 @@ export function createBoxSecretsPush(deps: {
   readonly isAccountDeparting: () => boolean;
   readonly setBoxSecrets: (request: { readonly secrets: Record<string, string> }) => Promise<{ readonly isApplied?: boolean }>;
   readonly report: (report: BoxSecretsPushAttempt) => void;
+  readonly macSecretsPath?: string;
 }): {
   push(trigger: string): Promise<boolean>;
   pushOrThrow(trigger: string): Promise<void>;
@@ -60,6 +63,10 @@ export function createBoxSecretsPush(deps: {
     const sentCount = Object.keys(snapshot.secrets).length;
     try {
       const status = await deps.setBoxSecrets({ secrets: snapshot.secrets });
+      // Routed providers (OpenRouter / Codex / Claude Code) execute on the Mac
+      // coordinator, which reads ~/.grokbot/box-secrets.json. setBoxSecrets only
+      // writes the box-side sand root, so mirror the applied snapshot locally.
+      await persistBoxSecretsSnapshot(deps.macSecretsPath ?? join(getSandRootDir(), BOX_SECRETS_FILENAME), snapshot.secrets);
       deps.report({ outcome: "ok", trigger, accountScope: snapshot.accountScope, departing, secretCount: sentCount, applied: status.isApplied === true });
       return { ok: true };
     } catch (error) {
